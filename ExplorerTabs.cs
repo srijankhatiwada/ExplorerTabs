@@ -353,11 +353,7 @@ namespace ExplorerTabs
                 // The first Explorer window: it stays, and gets the saved tabs back if Explorer had been closed.
                 leaveAlone.Add(hwnd);
                 if (Settings.RestoreTabs && Session.AllClosed && Session.Tabs.Count > 0 && !OtherExplorerWindowExists(hwnd))
-                {
-                    // Keep it see-through while the saved tabs are added, so they all appear at once.
-                    MakeTransparent(hwnd);
                     RestoreAsync(hwnd);
-                }
                 return;
             }
 
@@ -412,27 +408,6 @@ namespace ExplorerTabs
             SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
         }
 
-        // See-through but still a normal window (taskbar button kept), for restoring tabs out of sight.
-        void MakeTransparent(IntPtr hwnd)
-        {
-            int ex = GetWindowLong(hwnd, GWL_EXSTYLE);
-            savedExStyle[hwnd] = ex;
-            SetWindowLong(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
-            SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
-        }
-
-        // Show a see-through window again, all at once.
-        void Reveal(IntPtr hwnd)
-        {
-            int ex;
-            if (!savedExStyle.TryGetValue(hwnd, out ex)) return;
-            savedExStyle.Remove(hwnd);
-            if (!IsWindow(hwnd)) return;
-            SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
-            SetWindowLong(hwnd, GWL_EXSTYLE, ex);
-            BringToFront(hwnd);
-        }
-
         // Merge failed: give the window back exactly as it was.
         void Restore(IntPtr hwnd)
         {
@@ -449,49 +424,53 @@ namespace ExplorerTabs
         async void RestoreAsync(IntPtr win)
         {
             var saved = new List<string>(Session.Tabs);
+            var clock = Stopwatch.StartNew();
             restoring = true;
             await tabLock.WaitAsync();
             try
             {
-                dynamic first = await WaitForFolder(win, false);
+                // Start as soon as Explorer names its first tab's folder, without waiting for it to load.
+                dynamic first = await WaitForFirstTab(win);
                 if (first == null) return;
-                string requested = PathOf(first);
-                await Task.Delay(120);
-                List<string> selected = SelectionOf(first);
+                string requested = RawPathOf(first);
 
                 // Opened plainly (Home / This PC): just bring the saved tabs back.
                 // Opened on a specific folder: saved tabs first, then that folder as the last (active) tab.
                 bool plainOpen = SameFolder(requested, Session.HomePath) || SameFolder(requested, ThisPcPath);
-                if (!plainOpen) saved.RemoveAll(p => SameFolder(p, requested));
-                saved = saved.Where(StillExists).ToList();
-                if (saved.Count == 0) return;
-                Log("restoring " + saved.Count + " tabs" + (plainOpen ? "" : " + " + requested));
-
-                // The window is see-through: add every tab out of sight, then show them all at once.
-                var opened = new List<object> { first };
-                first.Navigate2(ToNavigable(saved[0]));
-                for (int i = 1; i < saved.Count; i++)
-                {
-                    dynamic t = await OpenNewTab(win);
-                    if (t == null) { Log("restore stopped: new tab did not appear"); return; }
-                    t.Navigate2(ToNavigable(saved[i]));
-                    opened.Add((object)t);
-                }
-                dynamic last = null;
+                var selected = new List<string>();
                 if (!plainOpen)
                 {
-                    last = await OpenNewTab(win);
-                    if (last != null) { last.Navigate2(ToNavigable(requested)); opened.Add((object)last); }
+                    first = await WaitForFolder(win, false); // a real folder: let it settle so its selection can be kept
+                    if (first == null) return;
+                    requested = PathOf(first);
+                    await Task.Delay(120); // "Show in folder" selects its file just after opening
+                    selected = SelectionOf(first);
+                    saved.RemoveAll(p => SameFolder(p, requested));
                 }
-                await WaitUntilLoaded(opened, 700); // so no tab still says "Home" when the window appears
-                Reveal(win);
-                Log("restored, shown at once");
-                if (last != null && selected.Count > 0) await Reselect(last, requested, selected);
+                saved = saved.Where(StillExists).ToList();
+                if (saved.Count == 0) return;
+                var rest = saved.Skip(1).ToList();
+                if (!plainOpen) rest.Add(requested);
+                Log("restoring " + saved.Count + " tabs" + (plainOpen ? "" : " + " + requested) + ", first folder ready at " + clock.ElapsedMilliseconds + " ms");
+
+                // Each new tab is sent to its folder the moment it exists, and the next one is asked for right away.
+                first.Navigate2(ToNavigable(saved[0]));
+                dynamic last = null;
+                int count = 1;
+                foreach (string p in rest)
+                {
+                    last = await OpenNewTab(win);
+                    if (last == null) { Log("restore stopped: new tab did not appear"); break; }
+                    last.Navigate2(ToNavigable(p));
+                    count++;
+                }
+                Log("restored " + count + " tabs at " + clock.ElapsedMilliseconds + " ms");
+                if (!plainOpen && last != null && count == rest.Count + 1 && selected.Count > 0)
+                    await Reselect(last, requested, selected);
             }
             catch (Exception ex) { Log("restore error: " + ex.Message); }
             finally
             {
-                Reveal(win); // never leave the window invisible, whatever happened
                 tabLock.Release();
                 restoring = false;
             }
@@ -565,16 +544,17 @@ namespace ExplorerTabs
             return null;
         }
 
-        // Wait (up to a limit) until every tab has finished arriving at its folder.
-        async Task WaitUntilLoaded(List<object> tabs, int maxMs)
+        // The window's first tab, as soon as Explorer can say which folder it is opening (it may still be loading).
+        async Task<dynamic> WaitForFirstTab(IntPtr win)
         {
-            for (int waited = 0; waited < maxMs; waited += 20)
+            for (int i = 0; i < 300; i++)
             {
-                bool all = true;
-                foreach (object t in tabs) if (PathOf((dynamic)t) == null) { all = false; break; }
-                if (all) return;
-                await Task.Delay(20);
+                if (!IsWindow(win)) return null;
+                var tabs = TabsOf(win);
+                if (tabs.Count > 0 && RawPathOf((dynamic)tabs[0]) != null) return tabs[0];
+                await Task.Delay(10);
             }
+            return null;
         }
 
         // Ask Explorer for a new tab in a window and return it (null if it never appears).
