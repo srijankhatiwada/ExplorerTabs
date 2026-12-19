@@ -1,4 +1,4 @@
-// ExplorerTabs: makes File Explorer behave like a browser.
+﻿// ExplorerTabs: makes File Explorer behave like a browser.
 //  - Every new Explorer window opens as a tab in the Explorer window you already have.
 //  - Your open tabs are remembered and come back the next time you open Explorer.
 //  - "Recently closed" in the tray menu reopens folders you closed.
@@ -27,7 +27,7 @@ namespace ExplorerTabs
 {
     static class AppInfo
     {
-        public const string Version = "1.3.1"; // bump for each release
+        public const string Version = "1.3.2"; // bump for each release
     }
 
     static class Program
@@ -353,7 +353,11 @@ namespace ExplorerTabs
                 // The first Explorer window: it stays, and gets the saved tabs back if Explorer had been closed.
                 leaveAlone.Add(hwnd);
                 if (Settings.RestoreTabs && Session.AllClosed && Session.Tabs.Count > 0 && !OtherExplorerWindowExists(hwnd))
+                {
+                    // Keep it see-through while the saved tabs are added, so they all appear at once.
+                    MakeTransparent(hwnd);
                     RestoreAsync(hwnd);
+                }
                 return;
             }
 
@@ -408,6 +412,27 @@ namespace ExplorerTabs
             SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
         }
 
+        // See-through but still a normal window (taskbar button kept), for restoring tabs out of sight.
+        void MakeTransparent(IntPtr hwnd)
+        {
+            int ex = GetWindowLong(hwnd, GWL_EXSTYLE);
+            savedExStyle[hwnd] = ex;
+            SetWindowLong(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+            SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
+        }
+
+        // Show a see-through window again, all at once.
+        void Reveal(IntPtr hwnd)
+        {
+            int ex;
+            if (!savedExStyle.TryGetValue(hwnd, out ex)) return;
+            savedExStyle.Remove(hwnd);
+            if (!IsWindow(hwnd)) return;
+            SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+            SetWindowLong(hwnd, GWL_EXSTYLE, ex);
+            BringToFront(hwnd);
+        }
+
         // Merge failed: give the window back exactly as it was.
         void Restore(IntPtr hwnd)
         {
@@ -442,26 +467,31 @@ namespace ExplorerTabs
                 if (saved.Count == 0) return;
                 Log("restoring " + saved.Count + " tabs" + (plainOpen ? "" : " + " + requested));
 
+                // The window is see-through: add every tab out of sight, then show them all at once.
+                var opened = new List<object> { first };
                 first.Navigate2(ToNavigable(saved[0]));
                 for (int i = 1; i < saved.Count; i++)
                 {
                     dynamic t = await OpenNewTab(win);
                     if (t == null) { Log("restore stopped: new tab did not appear"); return; }
                     t.Navigate2(ToNavigable(saved[i]));
+                    opened.Add((object)t);
                 }
+                dynamic last = null;
                 if (!plainOpen)
                 {
-                    dynamic t = await OpenNewTab(win);
-                    if (t != null)
-                    {
-                        t.Navigate2(ToNavigable(requested));
-                        if (selected.Count > 0) await Reselect(t, requested, selected);
-                    }
+                    last = await OpenNewTab(win);
+                    if (last != null) { last.Navigate2(ToNavigable(requested)); opened.Add((object)last); }
                 }
+                await WaitUntilLoaded(opened, 700); // so no tab still says "Home" when the window appears
+                Reveal(win);
+                Log("restored, shown at once");
+                if (last != null && selected.Count > 0) await Reselect(last, requested, selected);
             }
             catch (Exception ex) { Log("restore error: " + ex.Message); }
             finally
             {
+                Reveal(win); // never leave the window invisible, whatever happened
                 tabLock.Release();
                 restoring = false;
             }
@@ -533,6 +563,18 @@ namespace ExplorerTabs
                 await Task.Delay(25);
             }
             return null;
+        }
+
+        // Wait (up to a limit) until every tab has finished arriving at its folder.
+        async Task WaitUntilLoaded(List<object> tabs, int maxMs)
+        {
+            for (int waited = 0; waited < maxMs; waited += 20)
+            {
+                bool all = true;
+                foreach (object t in tabs) if (PathOf((dynamic)t) == null) { all = false; break; }
+                if (all) return;
+                await Task.Delay(20);
+            }
         }
 
         // Ask Explorer for a new tab in a window and return it (null if it never appears).

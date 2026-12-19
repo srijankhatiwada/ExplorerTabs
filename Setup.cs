@@ -1,4 +1,4 @@
-// ExplorerTabsSetup: one-click installer for ExplorerTabs. No admin rights needed.
+﻿// ExplorerTabsSetup: one-click installer for ExplorerTabs. No admin rights needed.
 //   ExplorerTabsSetup.exe              show the install window
 //   ExplorerTabsSetup.exe /silent      install with default options, no window
 //   Uninstall.exe /uninstall           remove everything (used by Settings > Apps)
@@ -14,7 +14,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("ExplorerTabs Setup")]
 [assembly: AssemblyProduct("ExplorerTabs")]
-[assembly: AssemblyFileVersion("1.3.1")] // keep in step with AppInfo.Version in ExplorerTabs.cs
+[assembly: AssemblyFileVersion("1.3.2")] // keep in step with AppInfo.Version in ExplorerTabs.cs
 
 namespace ExplorerTabsSetup
 {
