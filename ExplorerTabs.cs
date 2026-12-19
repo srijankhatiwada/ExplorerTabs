@@ -1,8 +1,9 @@
 ﻿// ExplorerTabs: makes File Explorer behave like a browser.
 //  - Every new Explorer window opens as a tab in the Explorer window you already have.
 //  - Your open tabs are remembered and come back the next time you open Explorer.
-//  - "Recently closed" in the tray menu reopens folders you closed.
-// Tray icon: Pause/Resume, Restore tabs, Recently closed, Start with Windows, Exit.
+//  - "Recently closed" in the tray menu, or Ctrl+Shift+T in Explorer, reopens folders you closed.
+//  - A folder that is already open in a tab is switched to instead of opened twice.
+// Tray icon: Pause/Resume, Restore tabs, Switch to open tab, Recently closed, Start with Windows, Exit.
 // Hold Shift while a folder opens to keep it as its own window.
 using System;
 using System.Collections.Generic;
@@ -15,6 +16,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Automation;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -27,7 +29,7 @@ namespace ExplorerTabs
 {
     static class AppInfo
     {
-        public const string Version = "1.3.2"; // bump for each release
+        public const string Version = "1.4.0"; // bump for each release
     }
 
     static class Program
@@ -67,6 +69,9 @@ namespace ExplorerTabs
             var restore = new ToolStripMenuItem("Restore tabs when Explorer opens") { Checked = Settings.RestoreTabs };
             restore.Click += (s, e) => { Settings.RestoreTabs = !Settings.RestoreTabs; restore.Checked = Settings.RestoreTabs; };
 
+            var switchTab = new ToolStripMenuItem("Switch to a folder's tab if it's already open") { Checked = Settings.SwitchToOpenTab };
+            switchTab.Click += (s, e) => { Settings.SwitchToOpenTab = !Settings.SwitchToOpenTab; switchTab.Checked = Settings.SwitchToOpenTab; };
+
             recentMenu = new ToolStripMenuItem("Recently closed");
             recentMenu.DropDownItems.Add("(none)"); // filled in when the menu opens
             menu.Opening += (s, e) => BuildRecentMenu();
@@ -90,6 +95,7 @@ namespace ExplorerTabs
 
             menu.Items.Add(pause);
             menu.Items.Add(restore);
+            menu.Items.Add(switchTab);
             menu.Items.Add(recentMenu);
             menu.Items.Add(startup);
             menu.Items.Add(new ToolStripSeparator());
@@ -114,6 +120,7 @@ namespace ExplorerTabs
             {
                 string path = p;
                 var mi = new ToolStripMenuItem(Label(path)) { ToolTipText = path };
+                if (recentMenu.DropDownItems.Count == 0) mi.ShortcutKeyDisplayString = "Ctrl+Shift+T"; // the one the shortcut reopens
                 mi.Click += (s, e) => merger.OpenFolder(path);
                 recentMenu.DropDownItems.Add(mi);
             }
@@ -136,21 +143,22 @@ namespace ExplorerTabs
     {
         const string Key = @"Software\ExplorerTabs";
 
-        public static bool RestoreTabs
+        public static bool RestoreTabs { get { return Get("RestoreTabs"); } set { Set("RestoreTabs", value); } }
+        public static bool SwitchToOpenTab { get { return Get("SwitchToOpenTab"); } set { Set("SwitchToOpenTab", value); } }
+
+        static bool Get(string name)
         {
-            get
+            using (var k = Registry.CurrentUser.OpenSubKey(Key))
             {
-                using (var k = Registry.CurrentUser.OpenSubKey(Key))
-                {
-                    object v = k == null ? null : k.GetValue("RestoreTabs");
-                    return v == null || (v is int && (int)v != 0); // on by default
-                }
+                object v = k == null ? null : k.GetValue(name);
+                return v == null || (v is int && (int)v != 0); // on by default
             }
-            set
-            {
-                using (var k = Registry.CurrentUser.CreateSubKey(Key))
-                    k.SetValue("RestoreTabs", value ? 1 : 0, RegistryValueKind.DWord);
-            }
+        }
+
+        static void Set(string name, bool value)
+        {
+            using (var k = Registry.CurrentUser.CreateSubKey(Key))
+                k.SetValue(name, value ? 1 : 0, RegistryValueKind.DWord);
         }
     }
 
@@ -185,6 +193,7 @@ namespace ExplorerTabs
     class Session
     {
         public const string HomePath = "::{F874310E-B6B7-47DC-BC84-B9E6B38F5903}";
+        public const string ThisPcPath = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
         const int MaxRecent = 15;
 
         readonly string sessionFile, recentFile;
@@ -244,7 +253,8 @@ namespace ExplorerTabs
 
         void AddRecent(string p)
         {
-            if (string.Equals(p, HomePath, StringComparison.OrdinalIgnoreCase)) return; // Home is not worth listing
+            if (string.Equals(p, HomePath, StringComparison.OrdinalIgnoreCase) || string.Equals(p, ThisPcPath, StringComparison.OrdinalIgnoreCase))
+                return; // start pages are not worth listing (or reopening with Ctrl+Shift+T)
             RecentlyClosed.RemoveAll(x => string.Equals(x, p, StringComparison.OrdinalIgnoreCase));
             RecentlyClosed.Insert(0, p);
             while (RecentlyClosed.Count > MaxRecent) RecentlyClosed.RemoveAt(RecentlyClosed.Count - 1);
@@ -286,6 +296,23 @@ namespace ExplorerTabs
         [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr hwnd, int index, int value);
         [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint key, byte alpha, uint flags);
 
+        // Keyboard: a low-level hook that only acts on Ctrl+Shift+T while Explorer is the active window.
+        delegate IntPtr KeyboardProc(int code, IntPtr w, IntPtr l);
+        [DllImport("user32.dll")] static extern IntPtr SetWindowsHookEx(int id, KeyboardProc proc, IntPtr mod, uint thread);
+        [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr hook);
+        [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr w, IntPtr l);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        const int WH_KEYBOARD_LL = 13, WM_KEYDOWN = 0x100;
+        const int VK_CONTROL = 0x11, VK_LWIN = 0x5B, VK_RWIN = 0x5C, VK_T = 0x54;
+
+        // Each Explorer tab has its own ShellTabWindowClass window; the active tab's is the first child of the Explorer window.
+        [ComImport, Guid("6D5140C1-7436-11CE-8034-00AA006009FA"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IComServiceProvider { [PreserveSig] int QueryService(ref Guid service, ref Guid iid, out IntPtr obj); }
+        [ComImport, Guid("000214E2-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IShellBrowser { [PreserveSig] int GetWindow(out IntPtr hwnd); }
+        static readonly Guid SID_STopLevelBrowser = new Guid("4C96BE40-915C-11CF-99D3-00AA004AE837");
+
         const uint EVENT_OBJECT_CREATE = 0x8000, EVENT_OBJECT_DESTROY = 0x8001, EVENT_OBJECT_SHOW = 0x8002;
         const int GWL_EXSTYLE = -20;
         const int WS_EX_LAYERED = 0x80000, WS_EX_TOOLWINDOW = 0x80, WS_EX_APPWINDOW = 0x40000;
@@ -296,10 +323,13 @@ namespace ExplorerTabs
         const int NEW_TAB_COMMAND = 0xA21B; // Explorer's internal "new tab" command (same as Ctrl+T)
         const int VK_SHIFT = 0x10, VK_MENU = 0x12;
         const int DWMWA_CLOAKED = 14;
-        const string ThisPcPath = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+        const string ThisPcPath = Session.ThisPcPath;
 
         readonly WinEventProc proc;
         readonly IntPtr hook;
+        readonly KeyboardProc keyProc;
+        readonly IntPtr keyHook;
+        readonly Control invoker = new Control(); // runs work on this thread from the keyboard hook
         readonly dynamic shell;
         readonly HashSet<IntPtr> merging = new HashSet<IntPtr>();    // new windows being turned into tabs
         readonly HashSet<IntPtr> leaveAlone = new HashSet<IntPtr>(); // windows that stay as their own window
@@ -316,17 +346,50 @@ namespace ExplorerTabs
             shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
             proc = OnEvent; // keep delegate alive
             hook = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, IntPtr.Zero, proc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            IntPtr created = invoker.Handle; // create it now, on this thread
+            keyProc = OnKey;
+            keyHook = SetWindowsHookEx(WH_KEYBOARD_LL, keyProc, GetModuleHandle(null), 0);
             snapshotTimer = new System.Windows.Forms.Timer { Interval = 1000 };
             snapshotTimer.Tick += (s, e) => Snapshot();
             snapshotTimer.Start();
             Snapshot();
-            Log("started, hook=" + hook + ", saved tabs=" + Session.Tabs.Count);
+            Log("started, hook=" + hook + ", key hook=" + keyHook + ", saved tabs=" + Session.Tabs.Count);
         }
 
         public void Dispose()
         {
             snapshotTimer.Stop();
             if (hook != IntPtr.Zero) UnhookWinEvent(hook);
+            if (keyHook != IntPtr.Zero) UnhookWindowsHookEx(keyHook);
+        }
+
+        // ---------- Ctrl+Shift+T: reopen the last closed tab ----------
+
+        // Runs for every key press on the PC, so it decides fast and hands the real work to the app's thread.
+        IntPtr OnKey(int code, IntPtr w, IntPtr l)
+        {
+            if (code >= 0 && w.ToInt32() == WM_KEYDOWN && Marshal.ReadInt32(l) == VK_T
+                && Down(VK_CONTROL) && Down(VK_SHIFT) && !Down(VK_MENU) && !Down(VK_LWIN) && !Down(VK_RWIN))
+            {
+                IntPtr fg = GetForegroundWindow();
+                if (ClassOf(fg) == "CabinetWClass")
+                {
+                    invoker.BeginInvoke((Action)(() => ReopenClosed(fg)));
+                    return new IntPtr(1); // Explorer has no use for this key; other apps never see it swallowed
+                }
+            }
+            return CallNextHookEx(keyHook, code, w, l);
+        }
+
+        static bool Down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
+
+        void ReopenClosed(IntPtr win)
+        {
+            Snapshot(); // notice a tab that was closed a moment ago, before the next once-a-second check
+            string path = Session.RecentlyClosed.FirstOrDefault(StillExists);
+            if (path == null) { Log("Ctrl+Shift+T: nothing to reopen"); return; }
+            Log("Ctrl+Shift+T: " + path);
+            OpenFolderIn(IsWindow(win) ? win : FindTargetWindow(IntPtr.Zero), path);
         }
 
         // ---------- window events ----------
@@ -378,6 +441,15 @@ namespace ExplorerTabs
 
                 await tabLock.WaitAsync();
                 locked = true;
+
+                // Already open in a tab? Go there instead of opening it twice.
+                if (await SwitchToOpenTab(path, newWin, selected))
+                {
+                    try { newTab.Quit(); } catch { PostMessage(newWin, WM_CLOSE, IntPtr.Zero, IntPtr.Zero); }
+                    Log("already open, switched to its tab: " + path);
+                    return;
+                }
+
                 dynamic added = await OpenNewTab(target);
                 if (added == null) { Log("new tab did not appear"); Restore(newWin); return; }
 
@@ -477,10 +549,14 @@ namespace ExplorerTabs
         }
 
         // Tray "Recently closed": reopen a folder as a tab (or a window, if Explorer is closed).
-        public async void OpenFolder(string path)
+        public void OpenFolder(string path)
+        {
+            OpenFolderIn(FindTargetWindow(IntPtr.Zero), path);
+        }
+
+        async void OpenFolderIn(IntPtr target, string path)
         {
             Session.RemoveRecent(path);
-            IntPtr target = FindTargetWindow(IntPtr.Zero);
             if (target == IntPtr.Zero)
             {
                 Process.Start("explorer.exe", "\"" + ToNavigable(path) + "\"");
@@ -489,11 +565,113 @@ namespace ExplorerTabs
             await tabLock.WaitAsync();
             try
             {
+                if (await SwitchToOpenTab(path, IntPtr.Zero, null)) return;
                 dynamic t = await OpenNewTab(target);
                 if (t != null) { t.Navigate2(ToNavigable(path)); BringToFront(target); }
             }
             catch (Exception ex) { Log("reopen error: " + ex.Message); }
             finally { tabLock.Release(); }
+        }
+
+        // ---------- switching to a tab that is already open ----------
+
+        // If a real folder is already open in a tab, make that tab active and bring its window forward.
+        async Task<bool> SwitchToOpenTab(string path, IntPtr exclude, List<string> selected)
+        {
+            if (!Settings.SwitchToOpenTab || string.IsNullOrEmpty(path) || path.StartsWith("::")) return false; // Home, This PC: always a new tab
+            dynamic wins = shell.Windows();
+            int n = wins.Count;
+            for (int i = 0; i < n; i++)
+            {
+                object tab = null;
+                IntPtr win = IntPtr.Zero;
+                try
+                {
+                    dynamic w = wins.Item(i);
+                    if (w == null) continue;
+                    win = new IntPtr((long)w.HWND);
+                    tab = (object)w;
+                }
+                catch { continue; }
+                if (win == exclude || merging.Contains(win) || ClassOf(win) != "CabinetWClass" || !IsWindowVisible(win) || IsCloaked(win)) continue;
+                if (!SameFolder(RawPathOf((dynamic)tab), path)) continue;
+
+                IntPtr tabWindow = TabWindowOf(tab);
+                string title = "";
+                try { title = (string)((dynamic)tab).LocationName ?? ""; } catch { }
+                IntPtr targetWin = win;
+                bool ok = await Task.Run(() => ActivateTab(targetWin, tabWindow, title, path));
+                if (!ok) { Log("could not switch to the open tab of " + path); continue; }
+                BringToFront(win);
+                if (selected != null && selected.Count > 0) await Reselect((dynamic)tab, path, selected);
+                return true;
+            }
+            return false;
+        }
+
+        static IntPtr TabWindowOf(object tab)
+        {
+            try
+            {
+                var sp = (IComServiceProvider)tab;
+                Guid service = SID_STopLevelBrowser, iid = typeof(IShellBrowser).GUID;
+                IntPtr p;
+                if (sp.QueryService(ref service, ref iid, out p) != 0 || p == IntPtr.Zero) return IntPtr.Zero;
+                try
+                {
+                    var browser = (IShellBrowser)Marshal.GetObjectForIUnknown(p);
+                    IntPtr h;
+                    return browser.GetWindow(out h) == 0 ? h : IntPtr.Zero;
+                }
+                finally { Marshal.Release(p); }
+            }
+            catch { return IntPtr.Zero; }
+        }
+
+        static IntPtr ActiveTabWindow(IntPtr win)
+        {
+            return FindWindowEx(win, IntPtr.Zero, "ShellTabWindowClass", null);
+        }
+
+        // Click the tab in Explorer's tab strip (through UI Automation) and check that the right one became active.
+        // Runs off the app's thread; only tabs whose label matches are tried, so other tabs never flash.
+        static bool ActivateTab(IntPtr win, IntPtr tabWindow, string title, string path)
+        {
+            if (tabWindow == IntPtr.Zero) return false;
+            if (ActiveTabWindow(win) == tabWindow) return true;
+            try
+            {
+                foreach (AutomationElement item in TabItemsOf(win))
+                {
+                    string name = item.Current.Name ?? "";
+                    if (!SameFolder(name, title) && !SameFolder(name, path)) continue;
+                    object pattern;
+                    if (!item.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern)) continue;
+                    ((SelectionItemPattern)pattern).Select();
+                    for (int i = 0; i < 25; i++)
+                    {
+                        if (ActiveTabWindow(win) == tabWindow) return true;
+                        Thread.Sleep(10);
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        // The tab strip lives in a small XAML child window, so search there first: much faster than the whole window.
+        static List<AutomationElement> TabItemsOf(IntPtr win)
+        {
+            var isTab = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem);
+            var list = new List<AutomationElement>();
+            IntPtr bridge = IntPtr.Zero;
+            while ((bridge = FindWindowEx(win, bridge, "Microsoft.UI.Content.DesktopChildSiteBridge", null)) != IntPtr.Zero)
+            {
+                foreach (AutomationElement e in AutomationElement.FromHandle(bridge).FindAll(TreeScope.Descendants, isTab)) list.Add(e);
+                if (list.Count > 0) return list;
+            }
+            foreach (AutomationElement e in AutomationElement.FromHandle(win).FindAll(TreeScope.Descendants, isTab)) list.Add(e);
+            return list;
         }
 
         // ---------- remembering open tabs ----------
