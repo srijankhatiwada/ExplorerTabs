@@ -1,15 +1,21 @@
-// ExplorerTabs: turns every new File Explorer window into a tab of the Explorer
-// window you already have open (like a browser opening a new tab).
-// Tray icon: Pause/Resume, Start with Windows, Exit. Hold Shift while a folder opens to keep it as its own window.
+// ExplorerTabs: makes File Explorer behave like a browser.
+//  - Every new Explorer window opens as a tab in the Explorer window you already have.
+//  - Your open tabs are remembered and come back the next time you open Explorer.
+//  - "Recently closed" in the tray menu reopens folders you closed.
+// Tray icon: Pause/Resume, Restore tabs, Recently closed, Start with Windows, Exit.
+// Hold Shift while a folder opens to keep it as its own window.
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace ExplorerTabs
 {
@@ -32,11 +38,13 @@ namespace ExplorerTabs
     {
         readonly NotifyIcon tray;
         readonly Merger merger;
+        readonly ToolStripMenuItem recentMenu;
 
         public TrayContext()
         {
             merger = new Merger();
             var menu = new ContextMenuStrip();
+
             var pause = new ToolStripMenuItem("Pause");
             pause.Click += (s, e) =>
             {
@@ -44,6 +52,14 @@ namespace ExplorerTabs
                 pause.Text = merger.Enabled ? "Pause" : "Resume";
                 tray.Text = merger.Enabled ? "ExplorerTabs: on" : "ExplorerTabs: paused";
             };
+
+            var restore = new ToolStripMenuItem("Restore tabs when Explorer opens") { Checked = Settings.RestoreTabs };
+            restore.Click += (s, e) => { Settings.RestoreTabs = !Settings.RestoreTabs; restore.Checked = Settings.RestoreTabs; };
+
+            recentMenu = new ToolStripMenuItem("Recently closed");
+            recentMenu.DropDownItems.Add("(none)"); // filled in when the menu opens
+            menu.Opening += (s, e) => BuildRecentMenu();
+
             var startup = new ToolStripMenuItem("Start with Windows") { Checked = Startup.IsEnabled() };
             startup.Click += (s, e) =>
             {
@@ -57,9 +73,13 @@ namespace ExplorerTabs
                     MessageBox.Show("Could not change the startup setting:\n" + ex.Message, "ExplorerTabs");
                 }
             };
+
             var exit = new ToolStripMenuItem("Exit");
             exit.Click += (s, e) => { tray.Visible = false; merger.Dispose(); ExitThread(); };
+
             menu.Items.Add(pause);
+            menu.Items.Add(restore);
+            menu.Items.Add(recentMenu);
             menu.Items.Add(startup);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(exit);
@@ -68,6 +88,58 @@ namespace ExplorerTabs
             try { icon = Icon.ExtractAssociatedIcon(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe")); }
             catch { icon = SystemIcons.Application; }
             tray = new NotifyIcon { Icon = icon, Text = "ExplorerTabs: on", ContextMenuStrip = menu, Visible = true };
+        }
+
+        void BuildRecentMenu()
+        {
+            recentMenu.DropDownItems.Clear();
+            var items = merger.Session.RecentlyClosed;
+            if (items.Count == 0)
+            {
+                recentMenu.DropDownItems.Add(new ToolStripMenuItem("(none)") { Enabled = false });
+                return;
+            }
+            foreach (string p in items)
+            {
+                string path = p;
+                var mi = new ToolStripMenuItem(Label(path)) { ToolTipText = path };
+                mi.Click += (s, e) => merger.OpenFolder(path);
+                recentMenu.DropDownItems.Add(mi);
+            }
+            recentMenu.DropDownItems.Add(new ToolStripSeparator());
+            var clear = new ToolStripMenuItem("Clear list");
+            clear.Click += (s, e) => merger.Session.ClearRecent();
+            recentMenu.DropDownItems.Add(clear);
+        }
+
+        static string Label(string path)
+        {
+            string name = path.StartsWith("::") ? path : Path.GetFileName(path.TrimEnd('\\'));
+            string text = string.IsNullOrEmpty(name) || name == path ? path : name + "    " + path;
+            return text.Replace("&", "&&");
+        }
+    }
+
+    // Settings kept in HKCU\Software\ExplorerTabs.
+    static class Settings
+    {
+        const string Key = @"Software\ExplorerTabs";
+
+        public static bool RestoreTabs
+        {
+            get
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(Key))
+                {
+                    object v = k == null ? null : k.GetValue("RestoreTabs");
+                    return v == null || (v is int && (int)v != 0); // on by default
+                }
+            }
+            set
+            {
+                using (var k = Registry.CurrentUser.CreateSubKey(Key))
+                    k.SetValue("RestoreTabs", value ? 1 : 0, RegistryValueKind.DWord);
+            }
         }
     }
 
@@ -81,7 +153,7 @@ namespace ExplorerTabs
 
         public static bool IsEnabled()
         {
-            using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKey))
+            using (var key = Registry.CurrentUser.OpenSubKey(RunKey))
             {
                 var v = key == null ? null : key.GetValue(ValueName) as string;
                 return v != null && string.Equals(v, Command, StringComparison.OrdinalIgnoreCase);
@@ -90,11 +162,93 @@ namespace ExplorerTabs
 
         public static void Set(bool on)
         {
-            using (var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(RunKey))
+            using (var key = Registry.CurrentUser.CreateSubKey(RunKey))
             {
                 if (on) key.SetValue(ValueName, Command);
                 else key.DeleteValue(ValueName, false);
             }
+        }
+    }
+
+    // Remembers open tabs (session.txt) and recently closed folders (recent.txt) next to the exe.
+    class Session
+    {
+        public const string HomePath = "::{F874310E-B6B7-47DC-BC84-B9E6B38F5903}";
+        const int MaxRecent = 15;
+
+        readonly string sessionFile, recentFile;
+        public List<string> Tabs;            // tabs open right now, or when Explorer was last closed
+        public List<string> RecentlyClosed;  // newest first
+        public bool AllClosed = true;        // true while no Explorer window is open
+
+        public Session()
+        {
+            string dir = AppDomain.CurrentDomain.BaseDirectory;
+            sessionFile = Path.Combine(dir, "session.txt");
+            recentFile = Path.Combine(dir, "recent.txt");
+            Tabs = Load(sessionFile);
+            RecentlyClosed = Load(recentFile);
+        }
+
+        static List<string> Load(string file)
+        {
+            try { return File.Exists(file) ? File.ReadAllLines(file).Where(l => l.Trim().Length > 0).ToList() : new List<string>(); }
+            catch { return new List<string>(); }
+        }
+
+        static void Save(string file, List<string> lines)
+        {
+            try { File.WriteAllLines(file, lines.ToArray()); } catch { }
+        }
+
+        // Called about once a second with the folders of all open tabs.
+        public void Update(List<string> current)
+        {
+            if (current.Count == 0)
+            {
+                // Everything was closed: keep Tabs for the next restore, and list them as recently closed.
+                if (!AllClosed)
+                {
+                    for (int i = Tabs.Count - 1; i >= 0; i--) AddRecent(Tabs[i]);
+                    Save(recentFile, RecentlyClosed);
+                    AllClosed = true;
+                }
+                return;
+            }
+            AllClosed = false;
+            if (current.SequenceEqual(Tabs, StringComparer.OrdinalIgnoreCase)) return;
+
+            var stillOpen = new List<string>(current);
+            foreach (string p in Tabs)
+            {
+                int i = stillOpen.FindIndex(x => string.Equals(x, p, StringComparison.OrdinalIgnoreCase));
+                if (i >= 0) stillOpen.RemoveAt(i); else AddRecent(p); // a tab was closed
+            }
+            foreach (string p in current) RecentlyClosed.RemoveAll(x => string.Equals(x, p, StringComparison.OrdinalIgnoreCase));
+
+            Tabs = current;
+            Save(sessionFile, Tabs);
+            Save(recentFile, RecentlyClosed);
+        }
+
+        void AddRecent(string p)
+        {
+            if (string.Equals(p, HomePath, StringComparison.OrdinalIgnoreCase)) return; // Home is not worth listing
+            RecentlyClosed.RemoveAll(x => string.Equals(x, p, StringComparison.OrdinalIgnoreCase));
+            RecentlyClosed.Insert(0, p);
+            while (RecentlyClosed.Count > MaxRecent) RecentlyClosed.RemoveAt(RecentlyClosed.Count - 1);
+        }
+
+        public void RemoveRecent(string p)
+        {
+            RecentlyClosed.RemoveAll(x => string.Equals(x, p, StringComparison.OrdinalIgnoreCase));
+            Save(recentFile, RecentlyClosed);
+        }
+
+        public void ClearRecent()
+        {
+            RecentlyClosed.Clear();
+            Save(recentFile, RecentlyClosed);
         }
     }
 
@@ -131,36 +285,40 @@ namespace ExplorerTabs
         const int NEW_TAB_COMMAND = 0xA21B; // Explorer's internal "new tab" command (same as Ctrl+T)
         const int VK_SHIFT = 0x10, VK_MENU = 0x12;
         const int DWMWA_CLOAKED = 14;
+        const string ThisPcPath = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 
         readonly WinEventProc proc;
         readonly IntPtr hook;
+        readonly dynamic shell;
         readonly HashSet<IntPtr> merging = new HashSet<IntPtr>();    // new windows being turned into tabs
         readonly HashSet<IntPtr> leaveAlone = new HashSet<IntPtr>(); // windows that stay as their own window
         readonly Dictionary<IntPtr, int> savedExStyle = new Dictionary<IntPtr, int>();
+        readonly SemaphoreSlim tabLock = new SemaphoreSlim(1, 1);    // one "open a tab" job at a time
+        readonly System.Windows.Forms.Timer snapshotTimer;
         readonly string logPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ExplorerTabs.log");
+        public readonly Session Session = new Session();
         public bool Enabled = true;
+        bool restoring;
 
         public Merger()
         {
+            shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
             proc = OnEvent; // keep delegate alive
-            hook = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW,IntPtr.Zero, proc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-            Log("started, hook=" + hook);
+            hook = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, IntPtr.Zero, proc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            snapshotTimer = new System.Windows.Forms.Timer { Interval = 1000 };
+            snapshotTimer.Tick += (s, e) => Snapshot();
+            snapshotTimer.Start();
+            Snapshot();
+            Log("started, hook=" + hook + ", saved tabs=" + Session.Tabs.Count);
         }
 
-        public void Dispose() { if (hook != IntPtr.Zero) UnhookWinEvent(hook); }
-
-        static string ClassOf(IntPtr hwnd)
+        public void Dispose()
         {
-            var sb = new StringBuilder(64);
-            GetClassName(hwnd, sb, sb.Capacity);
-            return sb.ToString();
+            snapshotTimer.Stop();
+            if (hook != IntPtr.Zero) UnhookWinEvent(hook);
         }
 
-        static bool IsCloaked(IntPtr hwnd)
-        {
-            int v;
-            return DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out v, 4) == 0 && v != 0;
-        }
+        // ---------- window events ----------
 
         void OnEvent(IntPtr h, uint evt, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
         {
@@ -179,12 +337,55 @@ namespace ExplorerTabs
 
             IntPtr target = FindTargetWindow(hwnd);
             Log((evt == EVENT_OBJECT_CREATE ? "create " : "show ") + hwnd + " target=" + target);
-            if (target == IntPtr.Zero) { leaveAlone.Add(hwnd); return; } // first Explorer window: leave it alone
+            if (target == IntPtr.Zero)
+            {
+                // The first Explorer window: it stays, and gets the saved tabs back if Explorer had been closed.
+                leaveAlone.Add(hwnd);
+                if (Settings.RestoreTabs && Session.AllClosed && Session.Tabs.Count > 0 && !OtherExplorerWindowExists(hwnd))
+                    RestoreAsync(hwnd);
+                return;
+            }
 
             merging.Add(hwnd);
             MakeInvisible(hwnd);
             if (evt == EVENT_OBJECT_SHOW) ShowWindow(hwnd, SW_HIDE);
             MergeAsync(hwnd, target);
+        }
+
+        // ---------- merging a new window into a tab ----------
+
+        async void MergeAsync(IntPtr newWin, IntPtr target)
+        {
+            bool locked = false;
+            try
+            {
+                dynamic newTab = await WaitForFolder(newWin, true);
+                if (newTab == null) { Log("gave up: no folder for new window"); Restore(newWin); return; }
+                string path = PathOf(newTab);
+                await Task.Delay(120); // "Show in folder" selects the file just after opening
+                List<string> selected = SelectionOf(newTab);
+
+                await tabLock.WaitAsync();
+                locked = true;
+                dynamic added = await OpenNewTab(target);
+                if (added == null) { Log("new tab did not appear"); Restore(newWin); return; }
+
+                // Send the new tab to its folder first, then close the separate window and bring the tab forward.
+                added.Navigate2(ToNavigable(path));
+                try { newTab.Quit(); } catch { PostMessage(newWin, WM_CLOSE, IntPtr.Zero, IntPtr.Zero); }
+                BringToFront(target);
+                Log("merged: " + path + (selected.Count > 0 ? " (select " + string.Join(", ", selected.ToArray()) + ")" : ""));
+                if (selected.Count > 0) await Reselect(added, path, selected);
+            }
+            catch (Exception ex)
+            {
+                Log("merge error: " + ex.Message);
+                try { Restore(newWin); } catch { }
+            }
+            finally
+            {
+                if (locked) tabLock.Release();
+            }
         }
 
         // Fully transparent and off the taskbar, so nothing flashes on screen while we work.
@@ -207,29 +408,170 @@ namespace ExplorerTabs
             ShowWindow(hwnd, SW_SHOW);
         }
 
-        // Topmost visible Explorer window other than the new one (EnumWindows goes in z-order).
-        IntPtr FindTargetWindow(IntPtr exclude)
+        // ---------- restoring saved tabs ----------
+
+        async void RestoreAsync(IntPtr win)
         {
-            IntPtr found = IntPtr.Zero;
-            EnumWindows((w, l) =>
+            var saved = new List<string>(Session.Tabs);
+            restoring = true;
+            await tabLock.WaitAsync();
+            try
             {
-                if (w != exclude && !merging.Contains(w) && IsWindowVisible(w) && !IsCloaked(w) && ClassOf(w) == "CabinetWClass")
+                dynamic first = await WaitForFolder(win, false);
+                if (first == null) return;
+                string requested = PathOf(first);
+                await Task.Delay(120);
+                List<string> selected = SelectionOf(first);
+
+                // Opened plainly (Home / This PC): just bring the saved tabs back.
+                // Opened on a specific folder: saved tabs first, then that folder as the last (active) tab.
+                bool plainOpen = SameFolder(requested, Session.HomePath) || SameFolder(requested, ThisPcPath);
+                if (!plainOpen) saved.RemoveAll(p => SameFolder(p, requested));
+                saved = saved.Where(StillExists).ToList();
+                if (saved.Count == 0) return;
+                Log("restoring " + saved.Count + " tabs" + (plainOpen ? "" : " + " + requested));
+
+                first.Navigate2(ToNavigable(saved[0]));
+                for (int i = 1; i < saved.Count; i++)
                 {
-                    found = w;
-                    return false;
+                    dynamic t = await OpenNewTab(win);
+                    if (t == null) { Log("restore stopped: new tab did not appear"); return; }
+                    t.Navigate2(ToNavigable(saved[i]));
                 }
-                return true;
-            }, IntPtr.Zero);
-            return found;
+                if (!plainOpen)
+                {
+                    dynamic t = await OpenNewTab(win);
+                    if (t != null)
+                    {
+                        t.Navigate2(ToNavigable(requested));
+                        if (selected.Count > 0) await Reselect(t, requested, selected);
+                    }
+                }
+            }
+            catch (Exception ex) { Log("restore error: " + ex.Message); }
+            finally
+            {
+                tabLock.Release();
+                restoring = false;
+            }
         }
 
-        static dynamic NewShell()
+        // Tray "Recently closed": reopen a folder as a tab (or a window, if Explorer is closed).
+        public async void OpenFolder(string path)
         {
-            return Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
+            Session.RemoveRecent(path);
+            IntPtr target = FindTargetWindow(IntPtr.Zero);
+            if (target == IntPtr.Zero)
+            {
+                Process.Start("explorer.exe", "\"" + ToNavigable(path) + "\"");
+                return;
+            }
+            await tabLock.WaitAsync();
+            try
+            {
+                dynamic t = await OpenNewTab(target);
+                if (t != null) { t.Navigate2(ToNavigable(path)); BringToFront(target); }
+            }
+            catch (Exception ex) { Log("reopen error: " + ex.Message); }
+            finally { tabLock.Release(); }
+        }
+
+        // ---------- remembering open tabs ----------
+
+        void Snapshot()
+        {
+            if (restoring || tabLock.CurrentCount == 0) return; // tabs are changing right now; look again next tick
+            try
+            {
+                var current = new List<string>();
+                dynamic wins = shell.Windows();
+                int n = wins.Count;
+                for (int i = 0; i < n; i++)
+                {
+                    dynamic w = wins.Item(i);
+                    if (w == null) continue;
+                    IntPtr hw = new IntPtr((long)w.HWND);
+                    if (merging.Contains(hw) || ClassOf(hw) != "CabinetWClass") continue;
+                    string p = RawPathOf(w);
+                    if (p == null) return; // a tab is mid-navigation; look again next tick
+                    current.Add(p);
+                }
+                Session.Update(current);
+            }
+            catch { }
+        }
+
+        // ---------- shared helpers ----------
+
+        // Wait until a window's first tab has settled on a folder (same answer twice in a row).
+        async Task<dynamic> WaitForFolder(IntPtr win, bool keepHidden)
+        {
+            string last = null;
+            for (int i = 0; i < 120; i++)
+            {
+                if (!IsWindow(win)) return null;
+                if (keepHidden && IsWindowVisible(win)) ShowWindow(win, SW_HIDE);
+                var tabs = TabsOf(win);
+                if (tabs.Count > 0)
+                {
+                    dynamic tab = tabs[0];
+                    string p = PathOf(tab);
+                    if (p != null && p == last) return tab;
+                    last = p;
+                }
+                await Task.Delay(25);
+            }
+            return null;
+        }
+
+        // Ask Explorer for a new tab in a window and return it (null if it never appears).
+        async Task<dynamic> OpenNewTab(IntPtr win)
+        {
+            IntPtr tabHost = FindWindowEx(win, IntPtr.Zero, "ShellTabWindowClass", null);
+            if (tabHost == IntPtr.Zero) return null;
+            var before = TabsOf(win);
+            PostMessage(tabHost, WM_COMMAND, new IntPtr(NEW_TAB_COMMAND), IntPtr.Zero);
+            for (int i = 0; i < 200; i++)
+            {
+                await Task.Delay(15); // check often: the new tab shows "Home" until we navigate it
+                var now = TabsOf(win);
+                foreach (object t in now)
+                {
+                    bool old = false;
+                    foreach (object b in before) if (ReferenceEquals(b, t)) { old = true; break; }
+                    if (!old) return t;
+                }
+                if (now.Count > before.Count) return now[now.Count - 1];
+            }
+            return null;
+        }
+
+        // Select the given files once the tab has arrived at the folder.
+        async Task Reselect(dynamic tab, string path, List<string> names)
+        {
+            for (int i = 0; i < 60; i++)
+            {
+                await Task.Delay(50);
+                if (PathOf(tab) == path) break;
+            }
+            await Task.Delay(100);
+            dynamic doc = tab.Document;
+            bool first = true;
+            foreach (string name in names)
+            {
+                try
+                {
+                    dynamic item = doc.Folder.ParseName(name);
+                    if (item == null) continue;
+                    doc.SelectItem(item, first ? 1 | 4 | 8 | 16 : 1); // select (+ deselect others, scroll to, focus)
+                    first = false;
+                }
+                catch { }
+            }
         }
 
         // All tab objects (IWebBrowser2) that belong to a top-level Explorer window.
-        static List<object> TabsOf(dynamic shell, IntPtr hwnd)
+        List<object> TabsOf(IntPtr hwnd)
         {
             var list = new List<object>();
             dynamic wins = shell.Windows();
@@ -251,6 +593,15 @@ namespace ExplorerTabs
             try
             {
                 if (tab.ReadyState != 4) return null;
+                return RawPathOf(tab);
+            }
+            catch { return null; }
+        }
+
+        static string RawPathOf(dynamic tab)
+        {
+            try
+            {
                 dynamic doc = tab.Document;
                 if (doc == null) return null;
                 string p = doc.Folder.Self.Path;
@@ -276,92 +627,62 @@ namespace ExplorerTabs
             return names;
         }
 
+        static bool SameFolder(string a, string b)
+        {
+            return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Skip folders that were deleted or whose drive is gone, so restore doesn't show errors.
+        static bool StillExists(string path)
+        {
+            if (path.StartsWith("::") || path.StartsWith(@"\\")) return true; // virtual or network: don't block on it
+            try { return Directory.Exists(path); } catch { return false; }
+        }
+
         static string ToNavigable(string path)
         {
             return path.StartsWith("::") ? "shell:" + path : path; // virtual folders like This PC
         }
 
-        async void MergeAsync(IntPtr newWin, IntPtr target)
+        static string ClassOf(IntPtr hwnd)
         {
-            try
+            var sb = new StringBuilder(64);
+            GetClassName(hwnd, sb, sb.Capacity);
+            return sb.ToString();
+        }
+
+        static bool IsCloaked(IntPtr hwnd)
+        {
+            int v;
+            return DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out v, 4) == 0 && v != 0;
+        }
+
+        // Topmost visible Explorer window other than the new one (EnumWindows goes in z-order).
+        IntPtr FindTargetWindow(IntPtr exclude)
+        {
+            IntPtr found = IntPtr.Zero;
+            EnumWindows((w, l) =>
             {
-                dynamic shell = NewShell();
-
-                // 1. Wait until the new window has settled on a folder.
-                dynamic newTab = null;
-                string path = null, last = null;
-                for (int i = 0; i < 60 && path == null; i++)
+                if (w != exclude && !merging.Contains(w) && IsWindowVisible(w) && !IsCloaked(w) && ClassOf(w) == "CabinetWClass")
                 {
-                    if (!IsWindow(newWin)) return;
-                    if (IsWindowVisible(newWin)) ShowWindow(newWin, SW_HIDE);
-                    var tabs = TabsOf(shell, newWin);
-                    newTab = tabs.Count > 0 ? (dynamic)tabs[0] : null;
-                    string p = newTab != null ? PathOf(newTab) : null;
-                    if (p != null && p == last) path = p; // same answer twice in a row = settled
-                    last = p;
-                    if (path == null) await Task.Delay(25);
+                    found = w;
+                    return false;
                 }
-                if (path == null) { Log("gave up: no folder for new window"); Restore(newWin); return; }
+                return true;
+            }, IntPtr.Zero);
+            return found;
+        }
 
-                await Task.Delay(120); // "Show in folder" selects the file just after opening
-                List<string> selected = SelectionOf(newTab);
-
-                // 2. Open a new tab in the target window.
-                IntPtr tabHost = FindWindowEx(target, IntPtr.Zero, "ShellTabWindowClass", null);
-                if (tabHost == IntPtr.Zero) { Log("no tab host"); Restore(newWin); return; }
-                var before = TabsOf(shell, target);
-                PostMessage(tabHost, WM_COMMAND, new IntPtr(NEW_TAB_COMMAND), IntPtr.Zero);
-
-                dynamic added = null;
-                for (int i = 0; i < 200 && added == null; i++)
-                {
-                    await Task.Delay(15); // check often: the new tab shows "Home" until we navigate it
-                    var now = TabsOf(shell, target);
-                    foreach (object t in now)
-                    {
-                        bool old = false;
-                        foreach (object b in before) if (ReferenceEquals(b, t)) { old = true; break; }
-                        if (!old) { added = t; break; }
-                    }
-                    if (added == null && now.Count > before.Count) added = now[now.Count - 1];
-                }
-                if (added == null) { Log("new tab did not appear"); Restore(newWin); return; }
-
-                // 3. Send the new tab to its folder first, then close the separate window and bring the tab forward.
-                added.Navigate2(ToNavigable(path));
-                try { newTab.Quit(); } catch { PostMessage(newWin, WM_CLOSE, IntPtr.Zero, IntPtr.Zero); }
-                BringToFront(target);
-                Log("merged: " + path + (selected.Count > 0 ? " (select " + string.Join(", ", selected.ToArray()) + ")" : ""));
-
-                // 4. Re-select what the original window had selected.
-                if (selected.Count > 0)
-                {
-                    for (int i = 0; i < 60; i++)
-                    {
-                        await Task.Delay(50);
-                        if (PathOf(added) == path) break;
-                    }
-                    await Task.Delay(100);
-                    dynamic doc = added.Document;
-                    bool first = true;
-                    foreach (string name in selected)
-                    {
-                        try
-                        {
-                            dynamic item = doc.Folder.ParseName(name);
-                            if (item == null) continue;
-                            doc.SelectItem(item, first ? 1 | 4 | 8 | 16 : 1); // select (+ deselect others, scroll to, focus)
-                            first = false;
-                        }
-                        catch { }
-                    }
-                }
-            }
-            catch (Exception ex)
+        // Any other Explorer window at all (also minimized or on another virtual desktop).
+        bool OtherExplorerWindowExists(IntPtr exclude)
+        {
+            bool any = false;
+            EnumWindows((w, l) =>
             {
-                Log("error: " + ex.Message);
-                try { Restore(newWin); } catch { }
-            }
+                if (w != exclude && IsWindowVisible(w) && ClassOf(w) == "CabinetWClass") { any = true; return false; }
+                return true;
+            }, IntPtr.Zero);
+            return any;
         }
 
         static void BringToFront(IntPtr hwnd)
