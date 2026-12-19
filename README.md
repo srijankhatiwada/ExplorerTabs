@@ -6,11 +6,23 @@ Works for anything that opens a folder: "Open in File Explorer" in apps, "Show i
 
 **Continue where you left off:** your open tabs are remembered. Close Explorer, open it again later (even after a restart), and all your tabs come back, like a browser restoring its session. If you opened a specific folder, it is added as the newest tab after the restored ones. Folders you closed are listed under **Recently closed** in the tray menu.
 
-## Usage
+## Install
 
-1. Download `ExplorerTabs.exe` from [Releases](../../releases), or build it yourself (see below).
-2. Run it. A File Explorer icon appears in the system tray.
-3. Open folders as usual. The first Explorer window opens normally; later ones become its tabs.
+1. Download **`ExplorerTabsSetup.exe`** from the [latest release](../../releases/latest).
+2. Double-click it and press **Install**. No admin rights needed; it installs for your account only.
+3. A File Explorer icon appears in the system tray (it may be under the **^** arrow). Open folders as usual: the first Explorer window opens normally, later ones become its tabs.
+
+> **"Windows protected your PC"?** The installer isn't code-signed, so SmartScreen may warn you. Click **More info → Run anyway**. The full source is in this repo if you prefer to [build it yourself](#build).
+
+Setup adds a Start menu shortcut and (optionally) starts ExplorerTabs with Windows. To update, run a newer `ExplorerTabsSetup.exe` over the old one; your saved tabs are kept.
+
+**Uninstall:** Settings → Apps → Installed apps → **ExplorerTabs** → Uninstall. This removes the app, its startup entry, shortcut, settings and saved tabs.
+
+**Portable instead:** download `ExplorerTabs.exe` from the same release and run it from any folder.
+
+**Silent install** (for scripts): `ExplorerTabsSetup.exe /silent`
+
+## Usage
 
 | Action | How |
 | --- | --- |
@@ -21,14 +33,14 @@ Works for anything that opens a folder: "Open in File Explorer" in apps, "Show i
 | Start automatically when you sign in | Right-click the tray icon → **Start with Windows** (click again to turn off) |
 | Quit | Right-click the tray icon → **Exit** |
 
-Put `ExplorerTabs.exe` in a permanent folder (for example `%LOCALAPPDATA%\Programs\ExplorerTabs`) before turning on **Start with Windows**: the option remembers the exe's current location. It adds a per-user entry to `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; no admin rights needed.
+If you use the portable exe, put it in a permanent folder before turning on **Start with Windows**: the option remembers the exe's current location. It adds a per-user entry to `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; no admin rights needed.
 
 Next to the exe, `session.txt` holds your open tabs, `recent.txt` the recently closed folders, and `ExplorerTabs.log` a log of each merge and restore.
 
 ## How it works
 
-- `SetWinEventHook(EVENT_OBJECT_SHOW)` watches for new top-level `CabinetWClass` (File Explorer) windows.
-- The new window is hidden immediately, and its folder and selection are read through the `Shell.Application` COM object.
+- `SetWinEventHook(EVENT_OBJECT_CREATE…SHOW)` watches for new top-level `CabinetWClass` (File Explorer) windows.
+- The new window is made transparent and hidden the moment it is created, and its folder and selection are read through the `Shell.Application` COM object.
 - Explorer's internal new-tab command (`WM_COMMAND 0xA21B`, same as Ctrl+T) is sent to the existing window; the new tab is navigated to the folder with `Navigate2`, and the selection is restored with `SelectItem`.
 - The separate window is closed. If any step fails, the original window is shown again, so a folder never disappears.
 - Once a second, the folders of all open tabs are saved. When the first Explorer window opens after all were closed, the saved tabs are reopened in it with the same new-tab command. Deleted folders and missing drives are skipped.
@@ -38,8 +50,10 @@ Next to the exe, `session.txt` holds your open tabs, `recent.txt` the recently c
 No SDK needed; the C# compiler that ships with Windows (.NET Framework 4.x) is enough:
 
 ```powershell
-& C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /optimize /out:ExplorerTabs.exe /r:Microsoft.CSharp.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Core.dll ExplorerTabs.cs
+powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
+
+This creates `dist\ExplorerTabs.exe` (the app) and `dist\ExplorerTabsSetup.exe` (the installer, with the app embedded). The source is `ExplorerTabs.cs` and `Setup.cs`; the version number lives in `AppInfo.Version` in `ExplorerTabs.cs` and `AssemblyFileVersion` in `Setup.cs`.
 
 ## Requirements
 

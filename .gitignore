@@ -1,4 +1,5 @@
 *.exe
 *.log
+dist/
 session.txt
 recent.txt

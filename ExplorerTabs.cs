@@ -10,6 +10,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -17,8 +18,18 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
+[assembly: AssemblyTitle("ExplorerTabs")]
+[assembly: AssemblyProduct("ExplorerTabs")]
+[assembly: AssemblyVersion(ExplorerTabs.AppInfo.Version + ".0")]
+[assembly: AssemblyFileVersion(ExplorerTabs.AppInfo.Version)]
+
 namespace ExplorerTabs
 {
+    static class AppInfo
+    {
+        public const string Version = "1.3.0"; // bump for each release
+    }
+
     static class Program
     {
         [STAThread]
