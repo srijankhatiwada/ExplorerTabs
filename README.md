@@ -14,9 +14,10 @@ Works for anything that opens a folder: "Open in File Explorer" in apps, "Show i
 | --- | --- |
 | Keep a folder as its own window | Hold **Shift** while it opens |
 | Pause / resume | Right-click the tray icon → **Pause** |
+| Start automatically when you sign in | Right-click the tray icon → **Start with Windows** (click again to turn off) |
 | Quit | Right-click the tray icon → **Exit** |
 
-To start it with Windows, put a shortcut to `ExplorerTabs.exe` in `shell:startup` (press `Win+R`, type `shell:startup`).
+Put `ExplorerTabs.exe` in a permanent folder (for example `%LOCALAPPDATA%\Programs\ExplorerTabs`) before turning on **Start with Windows**: the option remembers the exe's current location. It adds a per-user entry to `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; no admin rights needed.
 
 A log of each merge is written to `ExplorerTabs.log` next to the exe.
 

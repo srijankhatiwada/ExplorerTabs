@@ -1,6 +1,6 @@
 // ExplorerTabs: turns every new File Explorer window into a tab of the Explorer
 // window you already have open (like a browser opening a new tab).
-// Tray icon: Pause/Resume, Exit. Hold Shift while a folder opens to keep it as its own window.
+// Tray icon: Pause/Resume, Start with Windows, Exit. Hold Shift while a folder opens to keep it as its own window.
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -44,15 +44,57 @@ namespace ExplorerTabs
                 pause.Text = merger.Enabled ? "Pause" : "Resume";
                 tray.Text = merger.Enabled ? "ExplorerTabs: on" : "ExplorerTabs: paused";
             };
+            var startup = new ToolStripMenuItem("Start with Windows") { Checked = Startup.IsEnabled() };
+            startup.Click += (s, e) =>
+            {
+                try
+                {
+                    Startup.Set(!startup.Checked);
+                    startup.Checked = Startup.IsEnabled();
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show("Could not change the startup setting:\n" + ex.Message, "ExplorerTabs");
+                }
+            };
             var exit = new ToolStripMenuItem("Exit");
             exit.Click += (s, e) => { tray.Visible = false; merger.Dispose(); ExitThread(); };
             menu.Items.Add(pause);
+            menu.Items.Add(startup);
+            menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(exit);
 
             Icon icon;
             try { icon = Icon.ExtractAssociatedIcon(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe")); }
             catch { icon = SystemIcons.Application; }
             tray = new NotifyIcon { Icon = icon, Text = "ExplorerTabs: on", ContextMenuStrip = menu, Visible = true };
+        }
+    }
+
+    // "Start with Windows": a per-user entry in HKCU\...\Run pointing at this exe.
+    static class Startup
+    {
+        const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        const string ValueName = "ExplorerTabs";
+
+        static string Command { get { return "\"" + Application.ExecutablePath + "\""; } }
+
+        public static bool IsEnabled()
+        {
+            using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKey))
+            {
+                var v = key == null ? null : key.GetValue(ValueName) as string;
+                return v != null && string.Equals(v, Command, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        public static void Set(bool on)
+        {
+            using (var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(RunKey))
+            {
+                if (on) key.SetValue(ValueName, Command);
+                else key.DeleteValue(ValueName, false);
+            }
         }
     }
 
