@@ -27,7 +27,7 @@ namespace ExplorerTabs
 {
     static class AppInfo
     {
-        public const string Version = "1.3.0"; // bump for each release
+        public const string Version = "1.3.1"; // bump for each release
     }
 
     static class Program
