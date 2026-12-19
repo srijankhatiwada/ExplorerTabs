@@ -53,10 +53,13 @@ Want more control? **Right-click the folder icon** in the tray:
 
 **Tip:** want one folder in its own separate window? Hold **Shift** while you open it.
 
+**Tip:** your tabs come back fastest when File Explorer opens to **This PC**. In File Explorer, click **...** → **Options**, set **Open File Explorer to** to **This PC**, and press **OK**. (On "Home", every tab first loads your recent files, which takes a little longer.)
+
 ## Update or uninstall
 
 - **Update:** download the newest `ExplorerTabsSetup.exe` and run it. Your saved tabs are kept.
 - **Uninstall:** open **Settings → Apps → Installed apps**, find **ExplorerTabs**, click **Uninstall**. Everything is removed.
+- **Or use the uninstaller:** download `ExplorerTabsUninstall.exe` from the [latest release](../../releases/latest), double-click it and press **Yes**.
 
 ## Questions
 
@@ -92,7 +95,7 @@ No SDK needed; the C# compiler that ships with Windows (.NET Framework 4.x) is e
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-This creates `dist\ExplorerTabs.exe` (the app) and `dist\ExplorerTabsSetup.exe` (the installer, with the app embedded). The source is `ExplorerTabs.cs` and `Setup.cs`; the version number lives in `AppInfo.Version` in `ExplorerTabs.cs` and `AssemblyFileVersion` in `Setup.cs`.
+This creates `dist\ExplorerTabs.exe` (the app), `dist\ExplorerTabsSetup.exe` (the installer, with the app embedded) and `dist\ExplorerTabsUninstall.exe` (the same installer file; a name containing "Uninstall" makes it uninstall). The source is `ExplorerTabs.cs` and `Setup.cs`; the version number lives in `AppInfo.Version` in `ExplorerTabs.cs` and `AssemblyFileVersion` in `Setup.cs`.
 
 Silent install for scripts: `ExplorerTabsSetup.exe /silent`
 

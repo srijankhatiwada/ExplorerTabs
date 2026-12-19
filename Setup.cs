@@ -2,6 +2,7 @@
 //   ExplorerTabsSetup.exe              show the install window
 //   ExplorerTabsSetup.exe /silent      install with default options, no window
 //   Uninstall.exe /uninstall           remove everything (used by Settings > Apps)
+//   ExplorerTabsUninstall.exe          the same file under another name: uninstalls when double-clicked
 // ExplorerTabs.exe is embedded in this file as a resource (see build.ps1).
 using System;
 using System.Diagnostics;
@@ -76,6 +77,15 @@ namespace ExplorerTabsSetup
             }
 
             if (startNow) Process.Start(AppExe);
+        }
+
+        // Anything of ours on this PC: the program folder, the Apps entry, or "Start with Windows".
+        public static bool AnythingToRemove()
+        {
+            if (Directory.Exists(InstallDir)) return true;
+            using (var k = Registry.CurrentUser.OpenSubKey(UninstallKey)) { if (k != null) return true; }
+            using (var k = Registry.CurrentUser.OpenSubKey(RunKey)) { if (k != null && k.GetValue(AppName) != null) return true; }
+            return false;
         }
 
         public static void Uninstall()
@@ -202,12 +212,21 @@ namespace ExplorerTabsSetup
                 if (x == "uninstall") uninstall = true;
                 if (x == "silent" || x == "s" || x == "quiet") silent = true;
             }
+            // The same file named ExplorerTabsUninstall.exe (or the installed Uninstall.exe) is the uninstaller.
+            if (Path.GetFileNameWithoutExtension(Application.ExecutablePath).IndexOf("uninstall", StringComparison.OrdinalIgnoreCase) >= 0)
+                uninstall = true;
             SetProcessDPIAware(); // sharp text on scaled displays
             Application.EnableVisualStyles();
             try
             {
                 if (uninstall)
                 {
+                    if (!Installer.AnythingToRemove())
+                    {
+                        if (!silent) MessageBox.Show("ExplorerTabs isn't installed on this PC, so there is nothing to remove.",
+                            "Uninstall ExplorerTabs", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        return 0;
+                    }
                     if (!silent && MessageBox.Show("Remove ExplorerTabs from this PC?\n\nYour saved tabs and settings are removed too.",
                             "Uninstall ExplorerTabs", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                         return 1;

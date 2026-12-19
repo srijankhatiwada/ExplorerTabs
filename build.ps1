@@ -12,4 +12,7 @@ if ($LASTEXITCODE) { throw 'ExplorerTabs.exe failed to build' }
 & $csc /nologo /target:winexe /optimize /out:dist\ExplorerTabsSetup.exe '/resource:dist\ExplorerTabs.exe,ExplorerTabs.exe' @refs Setup.cs
 if ($LASTEXITCODE) { throw 'ExplorerTabsSetup.exe failed to build' }
 
+# The same setup file, named so that it uninstalls when double-clicked.
+Copy-Item dist\ExplorerTabsSetup.exe dist\ExplorerTabsUninstall.exe -Force
+
 Get-ChildItem dist\*.exe | ForEach-Object { '{0,-22} {1,7:N0} bytes  v{2}' -f $_.Name, $_.Length, $_.VersionInfo.FileVersion }
