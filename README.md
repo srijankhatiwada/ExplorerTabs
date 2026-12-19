@@ -1,50 +1,77 @@
 # ExplorerTabs
 
-Make Windows 11 File Explorer behave like a browser: every folder that would open in a **new window** opens as a **new tab** in the Explorer window you already have.
+**Stop drowning in File Explorer windows.** ExplorerTabs makes File Explorer work like your web browser: folders open as **tabs** in one window, and your tabs are **saved** for next time.
 
-![Folders opened from other apps land as new tabs in one Explorer window, including "Show in folder" with the file selected](docs/demo.gif)
+![Folders opened from other apps land as new tabs in one Explorer window](docs/demo.gif)
 
-*Three folders opened the way apps open them (`explorer.exe <folder>` and "Show in folder"): each one arrives as a new tab instead of a new window, and notepad.exe stays selected.*
+## The problem
 
-Works for anything that opens a folder: "Open in File Explorer" in apps, "Show in folder" in browsers, desktop folders, `Win+E`, `explorer.exe <path>`, and so on. If the new window had a file selected (for example "Show in folder"), that file is selected in the new tab too. The new window is hidden the moment it is created, so nothing flickers.
+On Windows, every time an app opens a folder, you get **another Explorer window**:
 
-**Continue where you left off:** your open tabs are remembered. Close Explorer, open it again later (even after a restart), and all your tabs come back, like a browser restoring its session. If you opened a specific folder, it is added as the newest tab after the restored ones. Folders you closed are listed under **Recently closed** in the tray menu.
+- you click "Show in folder" in your browser → new window
+- an app says "Open in File Explorer" → new window
+- you double-click a folder on the desktop → new window
 
-## Install
+After a while your taskbar is full of Explorer windows.
 
-1. Download **`ExplorerTabsSetup.exe`** from the [latest release](../../releases/latest).
-2. Double-click it and press **Install**. No admin rights needed; it installs for your account only.
+## What ExplorerTabs does
 
-   <img src="docs/setup.png" alt="ExplorerTabs Setup window with options Start with Windows, Add to Start menu, Start ExplorerTabs now" width="420">
-
-3. A File Explorer icon appears in the system tray (it may be under the **^** arrow). Open folders as usual: the first Explorer window opens normally, later ones become its tabs.
-
-> **"Windows protected your PC"?** The installer isn't code-signed, so SmartScreen may warn you. Click **More info → Run anyway**. The full source is in this repo if you prefer to [build it yourself](#build).
-
-Setup adds a Start menu shortcut and (optionally) starts ExplorerTabs with Windows. To update, run a newer `ExplorerTabsSetup.exe` over the old one; your saved tabs are kept.
-
-**Uninstall:** Settings → Apps → Installed apps → **ExplorerTabs** → Uninstall. This removes the app, its startup entry, shortcut, settings and saved tabs.
-
-**Portable instead:** download `ExplorerTabs.exe` from the same release and run it from any folder.
-
-**Silent install** (for scripts): `ExplorerTabsSetup.exe /silent`
-
-## Usage
-
-| Action | How |
+| Without ExplorerTabs | With ExplorerTabs |
 | --- | --- |
-| Keep a folder as its own window | Hold **Shift** while it opens |
-| Pause / resume | Right-click the tray icon → **Pause** |
-| Turn tab restore on/off | Right-click the tray icon → **Restore tabs when Explorer opens** |
-| Reopen a closed folder | Right-click the tray icon → **Recently closed** → pick a folder |
-| Start automatically when you sign in | Right-click the tray icon → **Start with Windows** (click again to turn off) |
-| Quit | Right-click the tray icon → **Exit** |
+| Every folder opens a **new window** | Every folder opens as a **new tab** in your existing window |
+| Close Explorer and your folders are **gone** | Close Explorer and your tabs **come back** next time |
+| Closed a folder by mistake? Find it again yourself | Reopen it from **Recently closed** |
 
-If you use the portable exe, put it in a permanent folder before turning on **Start with Windows**: the option remembers the exe's current location. It adds a per-user entry to `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; no admin rights needed.
+It's like **Chrome or Brave**, but for your folders.
 
-Next to the exe, `session.txt` holds your open tabs, `recent.txt` the recently closed folders, and `ExplorerTabs.log` a log of each merge and restore.
+## How to install (1 minute)
 
-## How it works
+1. **Download** `ExplorerTabsSetup.exe` from the [latest release](../../releases/latest).
+2. **Double-click** it and press **Install**.
+
+   <img src="docs/setup.png" alt="ExplorerTabs Setup window" width="420">
+
+3. **Done.** A small folder icon appears in the bottom-right corner of your screen (the system tray; it may be hidden under the **^** arrow). Just use your PC as usual.
+
+> **Windows says "Windows protected your PC"?** That's normal for small free apps that don't have a (paid) code-signing certificate. Click **More info**, then **Run anyway**.
+
+No admin password needed. It only installs for you, not other users on the PC.
+
+## How to use it
+
+You don't need to do anything. Open folders the way you always do, and they show up as tabs.
+
+Want more control? **Right-click the folder icon** in the tray:
+
+| Menu option | What it does |
+| --- | --- |
+| **Pause** | Stop turning windows into tabs (click again to resume) |
+| **Restore tabs when Explorer opens** | Turn the "bring my tabs back" feature on or off |
+| **Recently closed** | Reopen a folder you closed |
+| **Start with Windows** | Start ExplorerTabs automatically when you turn on your PC |
+| **Exit** | Close ExplorerTabs |
+
+**Tip:** want one folder in its own separate window? Hold **Shift** while you open it.
+
+## Update or uninstall
+
+- **Update:** download the newest `ExplorerTabsSetup.exe` and run it. Your saved tabs are kept.
+- **Uninstall:** open **Settings → Apps → Installed apps**, find **ExplorerTabs**, click **Uninstall**. Everything is removed.
+
+## Questions
+
+**Is it safe?** Yes. It's free and open source: all the code is right here for anyone to read. It doesn't connect to the internet and doesn't collect anything.
+
+**Does it work on Windows 10?** No. It needs Windows 11, because Explorer tabs only exist there (version 22H2 or newer).
+
+**Do I have to install it?** No. You can download `ExplorerTabs.exe` from the same release page and just run it.
+
+---
+
+## For developers
+
+<details>
+<summary><b>How it works under the hood</b></summary>
 
 - `SetWinEventHook(EVENT_OBJECT_CREATE…SHOW)` watches for new top-level `CabinetWClass` (File Explorer) windows.
 - The new window is made transparent and hidden the moment it is created, and its folder and selection are read through the `Shell.Application` COM object.
@@ -52,7 +79,12 @@ Next to the exe, `session.txt` holds your open tabs, `recent.txt` the recently c
 - The separate window is closed. If any step fails, the original window is shown again, so a folder never disappears.
 - Once a second, the folders of all open tabs are saved. When the first Explorer window opens after all were closed, the saved tabs are reopened in it with the same new-tab command. Deleted folders and missing drives are skipped.
 
-## Build
+Files next to the exe: `session.txt` (open tabs), `recent.txt` (recently closed), `ExplorerTabs.log` (what happened and when). Settings live in `HKCU\Software\ExplorerTabs`; "Start with Windows" uses `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+
+</details>
+
+<details>
+<summary><b>Build it yourself</b></summary>
 
 No SDK needed; the C# compiler that ships with Windows (.NET Framework 4.x) is enough:
 
@@ -62,10 +94,10 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 This creates `dist\ExplorerTabs.exe` (the app) and `dist\ExplorerTabsSetup.exe` (the installer, with the app embedded). The source is `ExplorerTabs.cs` and `Setup.cs`; the version number lives in `AppInfo.Version` in `ExplorerTabs.cs` and `AssemblyFileVersion` in `Setup.cs`.
 
-## Requirements
+Silent install for scripts: `ExplorerTabsSetup.exe /silent`
 
-Windows 11 with tabbed File Explorer (22H2 or later).
+</details>
 
 ## License
 
-[MIT](LICENSE)
+Free to use, change and share under the [MIT license](LICENSE).
