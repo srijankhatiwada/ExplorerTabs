@@ -117,8 +117,14 @@ namespace ExplorerTabs
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
         [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
         [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int value, int size);
+        [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr hwnd, int index);
+        [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr hwnd, int index, int value);
+        [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint key, byte alpha, uint flags);
 
-        const uint EVENT_OBJECT_SHOW = 0x8002;
+        const uint EVENT_OBJECT_CREATE = 0x8000, EVENT_OBJECT_DESTROY = 0x8001, EVENT_OBJECT_SHOW = 0x8002;
+        const int GWL_EXSTYLE = -20;
+        const int WS_EX_LAYERED = 0x80000, WS_EX_TOOLWINDOW = 0x80, WS_EX_APPWINDOW = 0x40000;
+        const uint LWA_ALPHA = 0x2;
         const uint WINEVENT_OUTOFCONTEXT = 0, WINEVENT_SKIPOWNPROCESS = 2;
         const int SW_HIDE = 0, SW_SHOW = 5, SW_RESTORE = 9;
         const uint WM_COMMAND = 0x0111, WM_CLOSE = 0x0010;
@@ -128,14 +134,16 @@ namespace ExplorerTabs
 
         readonly WinEventProc proc;
         readonly IntPtr hook;
-        readonly HashSet<IntPtr> busy = new HashSet<IntPtr>();
+        readonly HashSet<IntPtr> merging = new HashSet<IntPtr>();    // new windows being turned into tabs
+        readonly HashSet<IntPtr> leaveAlone = new HashSet<IntPtr>(); // windows that stay as their own window
+        readonly Dictionary<IntPtr, int> savedExStyle = new Dictionary<IntPtr, int>();
         readonly string logPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ExplorerTabs.log");
         public bool Enabled = true;
 
         public Merger()
         {
             proc = OnEvent; // keep delegate alive
-            hook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, IntPtr.Zero, proc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            hook = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW,IntPtr.Zero, proc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
             Log("started, hook=" + hook);
         }
 
@@ -156,19 +164,47 @@ namespace ExplorerTabs
 
         void OnEvent(IntPtr h, uint evt, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
         {
-            if (!Enabled || idObject != 0 || idChild != 0 || hwnd == IntPtr.Zero) return;
+            if (idObject != 0 || idChild != 0 || hwnd == IntPtr.Zero) return;
+            if (evt == EVENT_OBJECT_DESTROY) { merging.Remove(hwnd); leaveAlone.Remove(hwnd); savedExStyle.Remove(hwnd); return; }
             if (ClassOf(hwnd) != "CabinetWClass") return;
-            if (busy.Contains(hwnd)) { Log("show " + hwnd + " (busy)"); return; }
-            if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) return; // Shift = keep as separate window
+
+            // A window we are merging: keep it hidden if Explorer tries to show it.
+            if (merging.Contains(hwnd))
+            {
+                if (evt == EVENT_OBJECT_SHOW) ShowWindow(hwnd, SW_HIDE);
+                return;
+            }
+            if (!Enabled || leaveAlone.Contains(hwnd)) return;
+            if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) { leaveAlone.Add(hwnd); return; } // Shift = own window
 
             IntPtr target = FindTargetWindow(hwnd);
-            Log("show " + hwnd + " target=" + target);
-            if (target == IntPtr.Zero) return; // first Explorer window: leave it alone
+            Log((evt == EVENT_OBJECT_CREATE ? "create " : "show ") + hwnd + " target=" + target);
+            if (target == IntPtr.Zero) { leaveAlone.Add(hwnd); return; } // first Explorer window: leave it alone
 
-            busy.Add(hwnd);
-            busy.Add(target);
-            ShowWindow(hwnd, SW_HIDE); // hide right away to avoid a flash
+            merging.Add(hwnd);
+            MakeInvisible(hwnd);
+            if (evt == EVENT_OBJECT_SHOW) ShowWindow(hwnd, SW_HIDE);
             MergeAsync(hwnd, target);
+        }
+
+        // Fully transparent and off the taskbar, so nothing flashes on screen while we work.
+        void MakeInvisible(IntPtr hwnd)
+        {
+            int ex = GetWindowLong(hwnd, GWL_EXSTYLE);
+            savedExStyle[hwnd] = ex;
+            SetWindowLong(hwnd, GWL_EXSTYLE, (ex | WS_EX_LAYERED | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW);
+            SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
+        }
+
+        // Merge failed: give the window back exactly as it was.
+        void Restore(IntPtr hwnd)
+        {
+            merging.Remove(hwnd);
+            leaveAlone.Add(hwnd);
+            if (!IsWindow(hwnd)) return;
+            int ex;
+            if (savedExStyle.TryGetValue(hwnd, out ex)) { SetWindowLong(hwnd, GWL_EXSTYLE, ex); savedExStyle.Remove(hwnd); }
+            ShowWindow(hwnd, SW_SHOW);
         }
 
         // Topmost visible Explorer window other than the new one (EnumWindows goes in z-order).
@@ -177,7 +213,7 @@ namespace ExplorerTabs
             IntPtr found = IntPtr.Zero;
             EnumWindows((w, l) =>
             {
-                if (w != exclude && !busy.Contains(w) && IsWindowVisible(w) && !IsCloaked(w) && ClassOf(w) == "CabinetWClass")
+                if (w != exclude && !merging.Contains(w) && IsWindowVisible(w) && !IsCloaked(w) && ClassOf(w) == "CabinetWClass")
                 {
                     found = w;
                     return false;
@@ -263,23 +299,23 @@ namespace ExplorerTabs
                     string p = newTab != null ? PathOf(newTab) : null;
                     if (p != null && p == last) path = p; // same answer twice in a row = settled
                     last = p;
-                    if (path == null) await Task.Delay(50);
+                    if (path == null) await Task.Delay(25);
                 }
-                if (path == null) { Log("gave up: no folder for new window"); ShowWindow(newWin, SW_SHOW); return; }
+                if (path == null) { Log("gave up: no folder for new window"); Restore(newWin); return; }
 
                 await Task.Delay(120); // "Show in folder" selects the file just after opening
                 List<string> selected = SelectionOf(newTab);
 
                 // 2. Open a new tab in the target window.
                 IntPtr tabHost = FindWindowEx(target, IntPtr.Zero, "ShellTabWindowClass", null);
-                if (tabHost == IntPtr.Zero) { Log("no tab host"); ShowWindow(newWin, SW_SHOW); return; }
+                if (tabHost == IntPtr.Zero) { Log("no tab host"); Restore(newWin); return; }
                 var before = TabsOf(shell, target);
                 PostMessage(tabHost, WM_COMMAND, new IntPtr(NEW_TAB_COMMAND), IntPtr.Zero);
 
                 dynamic added = null;
-                for (int i = 0; i < 60 && added == null; i++)
+                for (int i = 0; i < 200 && added == null; i++)
                 {
-                    await Task.Delay(50);
+                    await Task.Delay(15); // check often: the new tab shows "Home" until we navigate it
                     var now = TabsOf(shell, target);
                     foreach (object t in now)
                     {
@@ -289,11 +325,11 @@ namespace ExplorerTabs
                     }
                     if (added == null && now.Count > before.Count) added = now[now.Count - 1];
                 }
-                if (added == null) { Log("new tab did not appear"); ShowWindow(newWin, SW_SHOW); return; }
+                if (added == null) { Log("new tab did not appear"); Restore(newWin); return; }
 
-                // 3. Close the separate window, send the new tab to its folder, bring it forward.
-                try { newTab.Quit(); } catch { PostMessage(newWin, WM_CLOSE, IntPtr.Zero, IntPtr.Zero); }
+                // 3. Send the new tab to its folder first, then close the separate window and bring the tab forward.
                 added.Navigate2(ToNavigable(path));
+                try { newTab.Quit(); } catch { PostMessage(newWin, WM_CLOSE, IntPtr.Zero, IntPtr.Zero); }
                 BringToFront(target);
                 Log("merged: " + path + (selected.Count > 0 ? " (select " + string.Join(", ", selected.ToArray()) + ")" : ""));
 
@@ -324,13 +360,7 @@ namespace ExplorerTabs
             catch (Exception ex)
             {
                 Log("error: " + ex.Message);
-                try { if (IsWindow(newWin)) ShowWindow(newWin, SW_SHOW); } catch { }
-            }
-            finally
-            {
-                var t = new System.Windows.Forms.Timer { Interval = 500 };
-                t.Tick += (s, e) => { t.Stop(); t.Dispose(); busy.Remove(newWin); busy.Remove(target); };
-                t.Start();
+                try { Restore(newWin); } catch { }
             }
         }
 
