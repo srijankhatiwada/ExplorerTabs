@@ -15,7 +15,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("ExplorerTabs Setup")]
 [assembly: AssemblyProduct("ExplorerTabs")]
-[assembly: AssemblyFileVersion("1.4.0")] // keep in step with AppInfo.Version in ExplorerTabs.cs
+[assembly: AssemblyFileVersion("1.5.0")] // keep in step with AppInfo.Version in ExplorerTabs.cs
 
 namespace ExplorerTabsSetup
 {

@@ -22,6 +22,7 @@ After a while your taskbar is full of Explorer windows.
 | Close Explorer and your folders are **gone** | Close Explorer and your tabs **come back** next time |
 | Closed a folder by mistake? Find it again yourself | Press **Ctrl+Shift+T** to get it back, like in a browser |
 | Open a folder that's already open → a **second copy** | You're taken to the tab where it's **already open** |
+| | **Drag a tab out** of the window and it becomes its own window, like in a browser |
 
 It's like **Chrome or Brave**, but for your folders.
 
@@ -49,13 +50,14 @@ Want more control? **Right-click the folder icon** in the tray:
 | **Pause** | Stop turning windows into tabs (click again to resume) |
 | **Restore tabs when Explorer opens** | Turn the "bring my tabs back" feature on or off |
 | **Switch to a folder's tab if it's already open** | Turn off if you'd rather get a second tab of the same folder |
+| **Tabs dragged out of a window get their own window** | Turn off to have dragged-out tabs join your main window again |
 | **Recently closed** | Reopen a folder you closed (the newest one is what **Ctrl+Shift+T** brings back) |
 | **Start with Windows** | Start ExplorerTabs automatically when you turn on your PC |
 | **Exit** | Close ExplorerTabs |
 
 **Tip:** closed a tab by mistake? Press **Ctrl+Shift+T** while File Explorer is open, just like in Chrome or Brave. Press it again to bring back the one before.
 
-**Tip:** want one folder in its own separate window? Hold **Shift** while you open it.
+**Tip:** want one folder in its own separate window? Hold **Shift** while you open it, or drag its tab out of the window.
 
 **Tip:** your tabs come back fastest when File Explorer opens to **This PC**. In File Explorer, click **...** → **Options**, set **Open File Explorer to** to **This PC**, and press **OK**. (On "Home", every tab first loads your recent files, which takes a little longer.)
 
@@ -86,6 +88,7 @@ Want more control? **Right-click the folder icon** in the tray:
 - The separate window is closed. If any step fails, the original window is shown again, so a folder never disappears.
 - If the folder is already open in a tab, that tab is activated instead: each tab's `ShellTabWindowClass` window comes from `IShellBrowser::GetWindow`, the tab is clicked through UI Automation (`SelectionItemPattern` on the tab strip's `TabItem`), and the switch is confirmed by checking which tab window is now on top.
 - **Ctrl+Shift+T** is caught by a low-level keyboard hook (`WH_KEYBOARD_LL`) only while an Explorer window is in front; everywhere else the key passes through untouched.
+- Explorer opens a tab dragged out of its window in a new window by itself. A low-level mouse hook (`WH_MOUSE_LL`) notes left-button drags that start in an Explorer window's tab strip (its `Microsoft.UI.Content.DesktopChildSiteBridge` child), and a new Explorer window that appears during such a drag, or within 2 seconds after it, is left as its own window instead of being merged back. Both hooks run on their own thread, so the app can never make input lag.
 - Once a second, the folders of all open tabs are saved. When the first Explorer window opens after all were closed, the saved tabs are reopened in it with the same new-tab command. Deleted folders and missing drives are skipped.
 
 Files next to the exe: `session.txt` (open tabs), `recent.txt` (recently closed), `ExplorerTabs.log` (what happened and when). Settings live in `HKCU\Software\ExplorerTabs`; "Start with Windows" uses `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.

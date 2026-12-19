@@ -1,4 +1,4 @@
-﻿// ExplorerTabs: makes File Explorer behave like a browser.
+// ExplorerTabs: makes File Explorer behave like a browser.
 //  - Every new Explorer window opens as a tab in the Explorer window you already have.
 //  - Your open tabs are remembered and come back the next time you open Explorer.
 //  - "Recently closed" in the tray menu, or Ctrl+Shift+T in Explorer, reopens folders you closed.
@@ -29,14 +29,19 @@ namespace ExplorerTabs
 {
     static class AppInfo
     {
-        public const string Version = "1.4.0"; // bump for each release
+        public const string Version = "1.5.0"; // bump for each release
     }
 
     static class Program
     {
+        [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+        [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+
         [STAThread]
         static void Main()
         {
+            // Real screen pixels everywhere (mouse hook, window positions, UI Automation), also on scaled displays.
+            try { if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) SetProcessDPIAware(); } catch { try { SetProcessDPIAware(); } catch { } }
             bool created;
             using (var m = new Mutex(true, "ExplorerTabs_SingleInstance_7f3a", out created))
             {
@@ -72,6 +77,9 @@ namespace ExplorerTabs
             var switchTab = new ToolStripMenuItem("Switch to a folder's tab if it's already open") { Checked = Settings.SwitchToOpenTab };
             switchTab.Click += (s, e) => { Settings.SwitchToOpenTab = !Settings.SwitchToOpenTab; switchTab.Checked = Settings.SwitchToOpenTab; };
 
+            var dragOut = new ToolStripMenuItem("Tabs dragged out of a window get their own window") { Checked = Settings.DragTabOut };
+            dragOut.Click += (s, e) => { Settings.DragTabOut = !Settings.DragTabOut; dragOut.Checked = Settings.DragTabOut; };
+
             recentMenu = new ToolStripMenuItem("Recently closed");
             recentMenu.DropDownItems.Add("(none)"); // filled in when the menu opens
             menu.Opening += (s, e) => BuildRecentMenu();
@@ -96,6 +104,7 @@ namespace ExplorerTabs
             menu.Items.Add(pause);
             menu.Items.Add(restore);
             menu.Items.Add(switchTab);
+            menu.Items.Add(dragOut);
             menu.Items.Add(recentMenu);
             menu.Items.Add(startup);
             menu.Items.Add(new ToolStripSeparator());
@@ -145,6 +154,7 @@ namespace ExplorerTabs
 
         public static bool RestoreTabs { get { return Get("RestoreTabs"); } set { Set("RestoreTabs", value); } }
         public static bool SwitchToOpenTab { get { return Get("SwitchToOpenTab"); } set { Set("SwitchToOpenTab", value); } }
+        public static bool DragTabOut { get { return Get("DragTabOut"); } set { Set("DragTabOut", value); } }
 
         static bool Get(string name)
         {
@@ -304,6 +314,17 @@ namespace ExplorerTabs
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
         const int WH_KEYBOARD_LL = 13, WM_KEYDOWN = 0x100;
+
+        // Mouse: a low-level hook that only notes left-button presses and releases; all checks happen elsewhere.
+        [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT p);
+        [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+        [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT r);
+        [DllImport("user32.dll")] static extern bool PostThreadMessage(uint thread, uint msg, IntPtr w, IntPtr l);
+        [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+        [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
+        [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
+        const int WH_MOUSE_LL = 14, WM_LBUTTONDOWN = 0x201, WM_LBUTTONUP = 0x202, VK_LBUTTON = 0x01;
+        const uint GA_ROOT = 2, WM_QUIT = 0x12;
         const int VK_CONTROL = 0x11, VK_LWIN = 0x5B, VK_RWIN = 0x5C, VK_T = 0x54;
 
         // Each Explorer tab has its own ShellTabWindowClass window; the active tab's is the first child of the Explorer window.
@@ -327,9 +348,15 @@ namespace ExplorerTabs
 
         readonly WinEventProc proc;
         readonly IntPtr hook;
-        readonly KeyboardProc keyProc;
-        readonly IntPtr keyHook;
-        readonly Control invoker = new Control(); // runs work on this thread from the keyboard hook
+        readonly KeyboardProc keyProc, mouseProc;
+        IntPtr keyHook, mouseHook;
+        uint hookThreadId;
+        readonly Control invoker = new Control(); // runs work on the app's thread, asked for from the input hooks
+
+        // Tab drags (see "dragging a tab out of its window").
+        bool pressInTabStrip;
+        POINT pressAt;
+        DateTime dragEndedAt = DateTime.MinValue;
         readonly dynamic shell;
         readonly HashSet<IntPtr> merging = new HashSet<IntPtr>();    // new windows being turned into tabs
         readonly HashSet<IntPtr> leaveAlone = new HashSet<IntPtr>(); // windows that stay as their own window
@@ -348,19 +375,42 @@ namespace ExplorerTabs
             hook = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, IntPtr.Zero, proc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
             IntPtr created = invoker.Handle; // create it now, on this thread
             keyProc = OnKey;
-            keyHook = SetWindowsHookEx(WH_KEYBOARD_LL, keyProc, GetModuleHandle(null), 0);
+            mouseProc = OnMouse;
+            StartInputHooks();
             snapshotTimer = new System.Windows.Forms.Timer { Interval = 1000 };
             snapshotTimer.Tick += (s, e) => Snapshot();
             snapshotTimer.Start();
             Snapshot();
-            Log("started, hook=" + hook + ", key hook=" + keyHook + ", saved tabs=" + Session.Tabs.Count);
+            Log("started, hook=" + hook + ", key hook=" + keyHook + ", mouse hook=" + mouseHook + ", saved tabs=" + Session.Tabs.Count);
         }
 
         public void Dispose()
         {
             snapshotTimer.Stop();
             if (hook != IntPtr.Zero) UnhookWinEvent(hook);
-            if (keyHook != IntPtr.Zero) UnhookWindowsHookEx(keyHook);
+            if (hookThreadId != 0) PostThreadMessage(hookThreadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero); // unhooks and ends
+        }
+
+        // The keyboard and mouse hooks get their own thread, so a busy moment in the app (or in Explorer)
+        // can never make the mouse or keyboard lag anywhere on the PC.
+        void StartInputHooks()
+        {
+            var ready = new ManualResetEvent(false);
+            var t = new Thread(() =>
+            {
+                IntPtr mod = GetModuleHandle(null);
+                keyHook = SetWindowsHookEx(WH_KEYBOARD_LL, keyProc, mod, 0);
+                mouseHook = SetWindowsHookEx(WH_MOUSE_LL, mouseProc, mod, 0);
+                hookThreadId = GetCurrentThreadId();
+                ready.Set();
+                Application.Run(); // message loop the hooks need; ends on WM_QUIT
+                if (keyHook != IntPtr.Zero) UnhookWindowsHookEx(keyHook);
+                if (mouseHook != IntPtr.Zero) UnhookWindowsHookEx(mouseHook);
+            });
+            t.IsBackground = true;
+            t.Name = "input hooks";
+            t.Start();
+            ready.WaitOne(3000);
         }
 
         // ---------- Ctrl+Shift+T: reopen the last closed tab ----------
@@ -392,6 +442,56 @@ namespace ExplorerTabs
             OpenFolderIn(IsWindow(win) ? win : FindTargetWindow(IntPtr.Zero), path);
         }
 
+        // ---------- dragging a tab out of its window ----------
+        // Explorer itself opens a tab dragged out of its window in a new window. Without this, that new
+        // window would look like any other folder being opened and be merged straight back as a tab.
+        // So: watch for a drag that starts in an Explorer window's tab strip, and leave alone the window it makes.
+
+        IntPtr OnMouse(int code, IntPtr w, IntPtr l)
+        {
+            if (code >= 0)
+            {
+                int msg = w.ToInt32();
+                if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP)
+                {
+                    var pt = new POINT { X = Marshal.ReadInt32(l), Y = Marshal.ReadInt32(l, 4) };
+                    if (msg == WM_LBUTTONDOWN) invoker.BeginInvoke((Action)(() => OnPress(pt)));
+                    else invoker.BeginInvoke((Action)(() => OnRelease(pt)));
+                }
+            }
+            return CallNextHookEx(mouseHook, code, w, l);
+        }
+
+        // A press in the tab strip at the top of an Explorer window (the small XAML window that holds it).
+        void OnPress(POINT pt)
+        {
+            pressInTabStrip = false;
+            IntPtr root = GetAncestor(WindowFromPoint(pt), GA_ROOT);
+            if (root == IntPtr.Zero || merging.Contains(root) || ClassOf(root) != "CabinetWClass") return;
+            IntPtr strip = FindWindowEx(root, IntPtr.Zero, "Microsoft.UI.Content.DesktopChildSiteBridge", null);
+            RECT r;
+            if (strip == IntPtr.Zero || !GetWindowRect(strip, out r) || !Inside(r, pt)) return;
+            pressInTabStrip = true;
+            pressAt = pt;
+        }
+
+        void OnRelease(POINT pt)
+        {
+            if (pressInTabStrip && Math.Abs(pt.X - pressAt.X) + Math.Abs(pt.Y - pressAt.Y) >= 40)
+                dragEndedAt = DateTime.Now; // a drag, not a click
+            pressInTabStrip = false;
+        }
+
+        static bool Inside(RECT r, POINT p) { return p.X >= r.Left && p.X < r.Right && p.Y >= r.Top && p.Y < r.Bottom; }
+
+        // Is a new Explorer window the one a tab drag is making? (During the drag, or just after the drop.)
+        bool FromTabDrag()
+        {
+            if (!Settings.DragTabOut) return false;
+            if (pressInTabStrip && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) return true;
+            return (DateTime.Now - dragEndedAt).TotalMilliseconds < 2000;
+        }
+
         // ---------- window events ----------
 
         void OnEvent(IntPtr h, uint evt, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
@@ -406,7 +506,17 @@ namespace ExplorerTabs
                 if (evt == EVENT_OBJECT_SHOW) ShowWindow(hwnd, SW_HIDE);
                 return;
             }
-            if (!Enabled || leaveAlone.Contains(hwnd)) return;
+            if (leaveAlone.Contains(hwnd)) return;
+
+            // A tab dragged out of a window: Explorer gives it a window of its own, and it stays that way.
+            if (FromTabDrag())
+            {
+                leaveAlone.Add(hwnd);
+                dragEndedAt = DateTime.MinValue; // one window per drag
+                Log("tab dragged out into its own window: " + hwnd);
+                return;
+            }
+            if (!Enabled) return;
             if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) { leaveAlone.Add(hwnd); return; } // Shift = own window
 
             IntPtr target = FindTargetWindow(hwnd);
