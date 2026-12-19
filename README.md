@@ -2,6 +2,10 @@
 
 Make Windows 11 File Explorer behave like a browser: every folder that would open in a **new window** opens as a **new tab** in the Explorer window you already have.
 
+![Folders opened from other apps land as new tabs in one Explorer window, including "Show in folder" with the file selected](docs/demo.gif)
+
+*Three folders opened the way apps open them (`explorer.exe <folder>` and "Show in folder"): each one arrives as a new tab instead of a new window, and notepad.exe stays selected.*
+
 Works for anything that opens a folder: "Open in File Explorer" in apps, "Show in folder" in browsers, desktop folders, `Win+E`, `explorer.exe <path>`, and so on. If the new window had a file selected (for example "Show in folder"), that file is selected in the new tab too. The new window is hidden the moment it is created, so nothing flickers.
 
 **Continue where you left off:** your open tabs are remembered. Close Explorer, open it again later (even after a restart), and all your tabs come back, like a browser restoring its session. If you opened a specific folder, it is added as the newest tab after the restored ones. Folders you closed are listed under **Recently closed** in the tray menu.
@@ -10,6 +14,9 @@ Works for anything that opens a folder: "Open in File Explorer" in apps, "Show i
 
 1. Download **`ExplorerTabsSetup.exe`** from the [latest release](../../releases/latest).
 2. Double-click it and press **Install**. No admin rights needed; it installs for your account only.
+
+   <img src="docs/setup.png" alt="ExplorerTabs Setup window with options Start with Windows, Add to Start menu, Start ExplorerTabs now" width="420">
+
 3. A File Explorer icon appears in the system tray (it may be under the **^** arrow). Open folders as usual: the first Explorer window opens normally, later ones become its tabs.
 
 > **"Windows protected your PC"?** The installer isn't code-signed, so SmartScreen may warn you. Click **More info → Run anyway**. The full source is in this repo if you prefer to [build it yourself](#build).

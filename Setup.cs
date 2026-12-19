@@ -125,29 +125,46 @@ namespace ExplorerTabsSetup
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false; MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(440, 270);
             Font = new Font("Segoe UI", 9f);
             try { Icon = Icon.ExtractAssociatedIcon(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe")); } catch { }
 
-            var title = new Label { Text = update ? "Update ExplorerTabs" : "Install ExplorerTabs", Font = new Font("Segoe UI", 14f, FontStyle.Bold), AutoSize = true, Location = new Point(20, 16) };
-            var info = new Label
-            {
-                Text = "Opens new File Explorer windows as tabs in the window you already have, " +
-                       "and brings your tabs back when you reopen Explorer, like a browser.\n\n" +
-                       "Installs for your account only, in " + Installer.InstallDir + ". No admin rights needed.",
-                Location = new Point(20, 54), Size = new Size(400, 96)
-            };
-            startup = new CheckBox { Text = "Start with Windows", Checked = true, AutoSize = true, Location = new Point(22, 152) };
-            shortcut = new CheckBox { Text = "Add to Start menu", Checked = true, AutoSize = true, Location = new Point(22, 176) };
-            runNow = new CheckBox { Text = "Start ExplorerTabs now", Checked = true, AutoSize = true, Location = new Point(22, 200) };
+            // Everything auto-sizes from the font, so the layout holds at any display scaling.
+            float scale;
+            using (var g = CreateGraphics()) scale = g.DpiX / 96f;
+            int textWidth = (int)(420 * scale);
+            AutoSize = true;
+            AutoSizeMode = AutoSizeMode.GrowAndShrink;
 
-            var install = new Button { Text = update ? "Update" : "Install", Size = new Size(96, 30), Location = new Point(222, 228) };
-            var cancel = new Button { Text = "Cancel", Size = new Size(96, 30), Location = new Point(324, 228), DialogResult = DialogResult.Cancel };
+            var stack = new FlowLayoutPanel
+            {
+                FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding((int)(16 * scale))
+            };
+            var title = new Label { Text = "Install ExplorerTabs", Font = new Font("Segoe UI", 15f, FontStyle.Bold), AutoSize = true, Margin = new Padding(0, 0, 0, (int)(8 * scale)) };
+            Func<string, Label> Para = text =>
+                new Label { Text = text, AutoSize = true, MaximumSize = new Size(textWidth, 0), Margin = new Padding(0, 0, 0, (int)(10 * scale)) };
+            var about = Para("Opens new File Explorer windows as tabs in the window you already have, " +
+                             "and brings your tabs back when you reopen Explorer, like a browser.");
+            var where = Para((update ? "ExplorerTabs is already installed; this updates it and keeps your saved tabs. " : "") +
+                             "Installs for your account only. No admin rights needed.");
+            startup = new CheckBox { Text = "Start with Windows", Checked = true, AutoSize = true };
+            shortcut = new CheckBox { Text = "Add to Start menu", Checked = true, AutoSize = true };
+            runNow = new CheckBox { Text = "Start ExplorerTabs now", Checked = true, AutoSize = true };
+
+            var buttons = new FlowLayoutPanel
+            {
+                FlowDirection = FlowDirection.RightToLeft, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Width = textWidth, MinimumSize = new Size(textWidth, 0), Margin = new Padding(0, (int)(14 * scale), 0, 0)
+            };
+            var cancel = new Button { Text = "Cancel", AutoSize = true, MinimumSize = new Size((int)(90 * scale), 0), DialogResult = DialogResult.Cancel };
+            var install = new Button { Text = update ? "Update" : "Install", AutoSize = true, MinimumSize = new Size((int)(90 * scale), 0) };
             install.Click += (s, e) => DoInstall();
+            buttons.Controls.Add(cancel);
+            buttons.Controls.Add(install);
             AcceptButton = install; CancelButton = cancel;
 
-            Controls.AddRange(new Control[] { title, info, startup, shortcut, runNow, install, cancel });
+            stack.Controls.AddRange(new Control[] { title, about, where, startup, shortcut, runNow, buttons });
+            Controls.Add(stack);
         }
 
         void DoInstall()
@@ -173,6 +190,8 @@ namespace ExplorerTabsSetup
 
     static class Program
     {
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+
         [STAThread]
         static int Main(string[] args)
         {
@@ -183,6 +202,7 @@ namespace ExplorerTabsSetup
                 if (x == "uninstall") uninstall = true;
                 if (x == "silent" || x == "s" || x == "quiet") silent = true;
             }
+            SetProcessDPIAware(); // sharp text on scaled displays
             Application.EnableVisualStyles();
             try
             {
